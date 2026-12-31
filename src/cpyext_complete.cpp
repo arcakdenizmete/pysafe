@@ -105,7 +105,7 @@ void Py_Finalize(void) {}
 int Py_FinalizeEx(void) { return 0; }
 const char* Py_GetVersion(void) { return "3.14.0 (PySafeVM 0.4.0 pure C++23)"; }
 const char* Py_GetPlatform(void) { return "linux"; }
-const char* Py_GetCopyright(void) { return "PySafeVM MIT License"; }
+const char* Py_GetCopyright(void) { return "PySafeVM Apache License 2.0"; }
 const char* Py_GetCompiler(void) { return "[GCC C++23 PySafeVM]"; }
 const char* Py_GetBuildInfo(void) { return "PySafeVM 0.4.0"; }
 
