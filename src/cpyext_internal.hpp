@@ -70,6 +70,15 @@ constexpr int CPY_METH_NOARGS   = 0x0004;
 constexpr int CPY_METH_O        = 0x0008;
 constexpr int CPY_METH_FASTCALL = 0x0080;
 
+// Exact CPython 3.14 PyModuleDef_Slot (16 bytes)
+struct CpyModuleDefSlot {
+    int slot;
+    void* value;
+};
+
+constexpr int CPY_MOD_CREATE = 1;
+constexpr int CPY_MOD_EXEC   = 2;
+
 // Exact CPython 3.14 PyModuleDef (104 bytes: 40-byte PyModuleDef_Base + fields)
 struct CpyModuleDef {
     uint8_t m_base[40];
@@ -77,11 +86,13 @@ struct CpyModuleDef {
     const char* m_doc;
     int64_t m_size;
     CpyMethodDef* m_methods;
-    void* m_slots;
+    CpyModuleDefSlot* m_slots;
     void* m_traverse;
     void* m_clear;
     void* m_free;
 };
+
+extern thread_local std::unordered_map<uintptr_t, CpyModuleDef*> g_multiphase_defs;
 
 struct CpyCapsuleData {
     void* pointer = nullptr;

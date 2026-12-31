@@ -64,6 +64,7 @@ CpyTypeObject g_exc_DeprecationWarning = {1000000, &g_type_type, 0, "Deprecation
 CpyTypeObject g_exc_UserWarning      = {1000000, &g_type_type, 0, "UserWarning", 0, 0, {}};
 
 thread_local std::unordered_map<uintptr_t, CpyCapsuleData> g_capsules;
+thread_local std::unordered_map<uintptr_t, CpyModuleDef*> g_multiphase_defs;
 thread_local CpyCallArena* g_arena = nullptr;
 
 CpyTypeObject* type_for_value(const pysafe::Heap& heap, pysafe::Value v) {
@@ -867,6 +868,47 @@ bool cpyext_try_load_module(VM& vm, const std::string& so_path,
     g_err_msg.clear();
 
     CpyObject* mod_obj = init_fn();
+
+    // PEP 489 multi-phase initialization: PyInit_* returned PyModuleDef_Init(&def)
+    if (mod_obj) {
+        auto mp_it = g_multiphase_defs.find(reinterpret_cast<uintptr_t>(mod_obj));
+        if (mp_it != g_multiphase_defs.end() && mp_it->second) {
+            CpyModuleDef* def = mp_it->second;
+            g_multiphase_defs.erase(mp_it);
+            CpyObject* created = nullptr;
+            if (def->m_slots) {
+                for (CpyModuleDefSlot* s = def->m_slots; s->slot != 0; ++s) {
+                    if (s->slot == CPY_MOD_CREATE && s->value) {
+                        using CreateFn = CpyObject* (*)(CpyObject*, CpyModuleDef*);
+                        auto cfn = reinterpret_cast<CreateFn>(s->value);
+                        created = cfn(box_val(Value::none()), def);
+                    }
+                }
+            }
+            if (!created) {
+                ModuleObj m;
+                m.name = def->m_name ? def->m_name : module_name;
+                m.attrs["__name__"] = vm.heap().make_string(m.name);
+                if (def->m_doc) m.attrs["__doc__"] = vm.heap().make_string(def->m_doc);
+                Value mv = vm.heap().alloc<ModuleObj>(std::move(m));
+                add_methods_to_module(vm, mv, def->m_methods);
+                created = box_persistent(mv);
+            }
+            if (def->m_slots && created) {
+                for (CpyModuleDefSlot* s = def->m_slots; s->slot != 0; ++s) {
+                    if (s->slot == CPY_MOD_EXEC && s->value) {
+                        using ExecFn = int (*)(CpyObject*);
+                        auto efn = reinterpret_cast<ExecFn>(s->value);
+                        if (efn(created) != 0 && g_err_type.empty()) {
+                            g_err_type = "ImportError";
+                            g_err_msg = "Py_mod_exec failed for " + module_name;
+                        }
+                    }
+                }
+            }
+            mod_obj = created;
+        }
+    }
 
     std::string et = g_err_type, em = g_err_msg;
     g_err_type.clear(); g_err_msg.clear();

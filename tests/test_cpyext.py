@@ -37,4 +37,12 @@ with threading.Lock():
     ns = types.SimpleNamespace(a=1, b="ok")
     print("ns_errno:", ns.a, ns.b, errno.ENOENT, round(cmath.phase(1 + 1j), 4))
 
+import _mpdemo
+print("pep489:", _mpdemo.PEP489_VER, _mpdemo.MODE, _mpdemo.triple(14))
+
+import fnmatch, string, shutil, tempfile, subprocess
+print("fnmatch_str:", fnmatch.fnmatch("test_1.py", "*.py"), len(string.digits), shutil.which("sh") is not None)
+out = subprocess.check_output(["echo", "hi_pysafe"])
+print("subproc:", out.strip() if isinstance(out, str) else out.decode().strip())
+
 print("CPYEXT_AND_STDLIB_ALL_OK")

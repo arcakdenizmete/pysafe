@@ -91,6 +91,51 @@ C
 /usr/bin/gcc -shared -fPIC -O2 -I"$ROOT/include" /tmp/_cextdemo.c \
     -o /tmp/_cextdemo.cpython-314-x86_64-linux-gnu.so
 
+cat > /tmp/_mpdemo.c <<'C'
+#include "pysafe_capi.h"
+
+static PyObject* mp_triple(PyObject* self, PyObject* arg) {
+    (void)self;
+    long x = (long)PyFloat_AsDouble(arg);
+    return PyLong_FromLong(x * 3);
+}
+
+static int mp_exec(PyObject* m) {
+    PyModule_AddIntConstant(m, "PEP489_VER", 489);
+    PyModule_AddStringConstant(m, "MODE", "multiphase");
+    return 0;
+}
+
+static PyMethodDef MpMethods[] = {
+    {"triple", mp_triple, METH_O, "Multiply by 3"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyModuleDef_Slot MpSlots[] = {
+    {Py_mod_exec, (void*)mp_exec},
+    {0, NULL}
+};
+
+static PyModuleDef mpmodule = {
+    PyModuleDef_HEAD_INIT,
+    "_mpdemo",
+    "PEP 489 multi-phase test extension",
+    0,
+    MpMethods,
+    MpSlots,
+    NULL,
+    NULL,
+    NULL
+};
+
+PyMODINIT_FUNC PyInit__mpdemo(void) {
+    return PyModuleDef_Init(&mpmodule);
+}
+C
+
+/usr/bin/gcc -shared -fPIC -O2 -I"$ROOT/include" /tmp/_mpdemo.c \
+    -o /tmp/_mpdemo.cpython-314-x86_64-linux-gnu.so
+
 echo "=== 2. Verify ABI parity: same .so runs identically on PySafeVM and CPython 3.14 ==="
 PYTHONPATH=/tmp python3 "$ROOT/tests/test_cpyext.py" > /tmp/cpyext_cp.txt
 PYTHONPATH=/tmp "$REL" "$ROOT/tests/test_cpyext.py" > /tmp/cpyext_ps.txt

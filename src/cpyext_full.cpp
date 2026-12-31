@@ -1214,7 +1214,12 @@ int PyWeakref_GetRef(CpyObject* ref, CpyObject** pobj) {
     return 0;
 }
 
-CpyObject* PyModuleDef_Init(CpyModuleDef* def) { return reinterpret_cast<CpyObject*>(def); }
+CpyObject* PyModuleDef_Init(CpyModuleDef* def) {
+    if (!def) return nullptr;
+    CpyObject* tok = reinterpret_cast<CpyObject*>(def);
+    g_multiphase_defs[reinterpret_cast<uintptr_t>(tok)] = def;
+    return tok;
+}
 CpyObject* PyModule_New(const char* name) {
     pysafe::ModuleObj m;
     m.name = name ? name : "<module>";

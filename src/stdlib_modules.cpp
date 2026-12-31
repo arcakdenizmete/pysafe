@@ -401,6 +401,9 @@ void VM::register_stdlib_modules() {
     });
     add_mod("importlib", [&](ModuleObj& m) {
         m.attrs["resources"] = modules_["importlib.resources"];
+        m.attrs["import_module"] = heap_.alloc<BuiltinObj>(BuiltinObj{"importlib.import_module", [](VM& vm, const auto& a) {
+            return vm.import_module(vm.heap().get<StringObj>(a.at(0)).data);
+        }, nullptr});
     });
 
     // 4. os & os.path
@@ -1168,10 +1171,149 @@ void VM::register_stdlib_modules() {
         }, nullptr});
     });
 
-    add_mod("importlib", [&](ModuleObj& m) {
-        m.attrs["import_module"] = heap_.alloc<BuiltinObj>(BuiltinObj{"importlib.import_module", [](VM& vm, const auto& a) {
-            return vm.import_module(vm.heap().get<StringObj>(a.at(0)).data);
+    // 25c. fnmatch, glob, tempfile, shutil, subprocess, string, urllib.parse
+    auto glob_match = [](const std::string& pat, const std::string& str) -> bool {
+        size_t pi = 0, si = 0, star = std::string::npos, match = 0;
+        while (si < str.size()) {
+            if (pi < pat.size() && (pat[pi] == '?' || pat[pi] == str[si])) { ++pi; ++si; }
+            else if (pi < pat.size() && pat[pi] == '*') { star = pi++; match = si; }
+            else if (star != std::string::npos) { pi = star + 1; si = ++match; }
+            else return false;
+        }
+        while (pi < pat.size() && pat[pi] == '*') ++pi;
+        return pi == pat.size();
+    };
+
+    add_mod("fnmatch", [&](ModuleObj& m) {
+        m.attrs["fnmatch"] = heap_.alloc<BuiltinObj>(BuiltinObj{"fnmatch.fnmatch", [glob_match](VM& vm, const auto& a) {
+            return Value::from_bool(glob_match(vm.heap().get<StringObj>(a.at(1)).data, vm.heap().get<StringObj>(a.at(0)).data));
         }, nullptr});
+        m.attrs["fnmatchcase"] = m.attrs["fnmatch"];
+        m.attrs["filter"] = heap_.alloc<BuiltinObj>(BuiltinObj{"fnmatch.filter", [glob_match](VM& vm, const auto& a) {
+            const std::string& pat = vm.heap().get<StringObj>(a.at(1)).data;
+            std::vector<Value> out;
+            for (Value item : vm.to_vector(a.at(0))) {
+                if (glob_match(pat, vm.heap().get<StringObj>(item).data)) out.push_back(item);
+            }
+            return vm.heap().alloc<ListObj>(ListObj{std::move(out)});
+        }, nullptr});
+    });
+
+    add_mod("glob", [&](ModuleObj& m) {
+        m.attrs["glob"] = heap_.alloc<BuiltinObj>(BuiltinObj{"glob.glob", [glob_match](VM& vm, const auto& a) {
+            std::filesystem::path p(vm.heap().get<StringObj>(a.at(0)).data);
+            std::filesystem::path dir = p.has_parent_path() ? p.parent_path() : std::filesystem::path(".");
+            std::string pat = p.filename().string();
+            std::vector<Value> out;
+            std::error_code ec;
+            if (std::filesystem::exists(dir, ec)) {
+                for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                    std::string fn = entry.path().filename().string();
+                    if (glob_match(pat, fn)) {
+                        out.push_back(vm.heap().make_string(p.has_parent_path() ? entry.path().string() : fn));
+                    }
+                }
+            }
+            return vm.heap().alloc<ListObj>(ListObj{std::move(out)});
+        }, nullptr});
+        m.attrs["iglob"] = m.attrs["glob"];
+    });
+
+    add_mod("tempfile", [&](ModuleObj& m) {
+        m.attrs["gettempdir"] = heap_.alloc<BuiltinObj>(BuiltinObj{"tempfile.gettempdir", [](VM& vm, const auto&) {
+            const char* td = std::getenv("TMPDIR");
+            return vm.heap().make_string((td && *td) ? td : "/tmp");
+        }, nullptr});
+        m.attrs["mkdtemp"] = heap_.alloc<BuiltinObj>(BuiltinObj{"tempfile.mkdtemp", [](VM& vm, const auto& a) {
+            std::string prefix = a.empty() ? "tmp" : vm.heap().get<StringObj>(a[0]).data;
+            static uint64_t seq = 0;
+            std::string dir = "/tmp/" + prefix + std::to_string(static_cast<uint64_t>(::getpid())) + "_" + std::to_string(++seq);
+            std::filesystem::create_directories(dir);
+            return vm.heap().make_string(dir);
+        }, nullptr});
+    });
+
+    add_mod("shutil", [&](ModuleObj& m) {
+        m.attrs["copyfile"] = heap_.alloc<BuiltinObj>(BuiltinObj{"shutil.copyfile", [](VM& vm, const auto& a) {
+            std::filesystem::copy_file(vm.heap().get<StringObj>(a.at(0)).data,
+                                       vm.heap().get<StringObj>(a.at(1)).data,
+                                       std::filesystem::copy_options::overwrite_existing);
+            return a.at(1);
+        }, nullptr});
+        m.attrs["copy"] = m.attrs["copyfile"];
+        m.attrs["copy2"] = m.attrs["copyfile"];
+        m.attrs["rmtree"] = heap_.alloc<BuiltinObj>(BuiltinObj{"shutil.rmtree", [](VM& vm, const auto& a) {
+            std::error_code ec;
+            std::filesystem::remove_all(vm.heap().get<StringObj>(a.at(0)).data, ec);
+            return Value::none();
+        }, nullptr});
+        m.attrs["which"] = heap_.alloc<BuiltinObj>(BuiltinObj{"shutil.which", [](VM& vm, const auto& a) {
+            std::string cmd = vm.heap().get<StringObj>(a.at(0)).data;
+            const char* path_env = std::getenv("PATH");
+            if (!path_env) return Value::none();
+            std::stringstream ss(path_env);
+            std::string dir;
+            while (std::getline(ss, dir, ':')) {
+                std::filesystem::path full = std::filesystem::path(dir) / cmd;
+                if (::access(full.c_str(), X_OK) == 0) return vm.heap().make_string(full.string());
+            }
+            return Value::none();
+        }, nullptr});
+    });
+
+    add_mod("string", [&](ModuleObj& m) {
+        m.attrs["ascii_lowercase"] = heap_.make_string("abcdefghijklmnopqrstuvwxyz");
+        m.attrs["ascii_uppercase"] = heap_.make_string("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        m.attrs["ascii_letters"] = heap_.make_string("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        m.attrs["digits"] = heap_.make_string("0123456789");
+        m.attrs["hexdigits"] = heap_.make_string("0123456789abcdefABCDEF");
+        m.attrs["octdigits"] = heap_.make_string("01234567");
+        m.attrs["punctuation"] = heap_.make_string("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
+        m.attrs["whitespace"] = heap_.make_string(" \t\n\r\x0b\x0c");
+    });
+
+    add_mod("subprocess", [&](ModuleObj& m) {
+        m.attrs["PIPE"] = Value::from_int(-1);
+        m.attrs["STDOUT"] = Value::from_int(-2);
+        m.attrs["DEVNULL"] = Value::from_int(-3);
+        auto run_impl = [](VM& vm, const std::vector<Value>& a) -> Value {
+            std::string cmd;
+            if (vm.heap().is<StringObj>(a.at(0))) {
+                cmd = vm.heap().get<StringObj>(a[0]).data;
+            } else {
+                for (Value part : vm.to_vector(a[0])) {
+                    if (!cmd.empty()) cmd += ' ';
+                    cmd += vm.heap().get<StringObj>(part).data;
+                }
+            }
+            FILE* fp = ::popen(cmd.c_str(), "r");
+            std::string out;
+            int rc = -1;
+            if (fp) {
+                char buf[4096];
+                while (size_t n = std::fread(buf, 1, sizeof(buf), fp)) out.append(buf, n);
+                int st = ::pclose(fp);
+                rc = WIFEXITED(st) ? WEXITSTATUS(st) : st;
+            }
+            ModuleObj res{"CompletedProcess", "", {}};
+            res.attrs["returncode"] = Value::from_int(rc);
+            res.attrs["stdout"] = vm.heap().make_string(out);
+            res.attrs["stderr"] = vm.heap().make_string("");
+            return vm.heap().alloc<ModuleObj>(std::move(res));
+        };
+        m.attrs["run"] = heap_.alloc<BuiltinObj>(BuiltinObj{
+            "subprocess.run",
+            run_impl,
+            [run_impl](VM& vm, const auto& a, const auto&) { return run_impl(vm, a); }
+        });
+        m.attrs["check_output"] = heap_.alloc<BuiltinObj>(BuiltinObj{
+            "subprocess.check_output",
+            [run_impl](VM& vm, const auto& a) {
+                Value cp = run_impl(vm, a);
+                return vm.heap().get<ModuleObj>(cp).attrs["stdout"];
+            },
+            nullptr
+        });
     });
 
     // 25b. enum (Enum, IntEnum, StrEnum, Flag, IntFlag, EnumType, auto, unique, FlagBoundary)

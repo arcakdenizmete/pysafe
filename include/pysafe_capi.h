@@ -38,17 +38,27 @@ typedef struct PyModuleDef_Base {
     PyObject* m_copy;
 } PyModuleDef_Base;
 
+typedef struct PyModuleDef_Slot {
+    int slot;
+    void* value;
+} PyModuleDef_Slot;
+
+#define Py_mod_create 1
+#define Py_mod_exec   2
+
 typedef struct PyModuleDef {
     PyModuleDef_Base m_base;
     const char* m_name;
     const char* m_doc;
     Py_ssize_t m_size;
     PyMethodDef* m_methods;
-    void* m_slots;
+    PyModuleDef_Slot* m_slots;
     void* m_traverse;
     void* m_clear;
     void* m_free;
 } PyModuleDef;
+
+PyObject* PyModuleDef_Init(PyModuleDef* def);
 
 #define PyModuleDef_HEAD_INIT { { 1, NULL }, NULL, 0, NULL }
 #define METH_VARARGS  0x0001
