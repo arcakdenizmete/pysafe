@@ -1,4 +1,7 @@
+#include "compiler.hpp"
 #include "ffi_bridge.hpp"
+#include "lexer.hpp"
+#include "parser.hpp"
 #include "vm.hpp"
 
 #include <algorithm>
@@ -678,6 +681,91 @@ void VM::register_builtins() {
 
     set_global("object", heap_.alloc<ClassObj>(ClassObj{"object", {}, {}, {}}));
     set_global("Ellipsis", heap_.alloc<EllipsisObj>());
+    set_global("NotImplemented", heap_.alloc<ClassObj>(ClassObj{"NotImplementedType", {}, {}, {}}));
+
+    add_fn("globals", [](VM& vm, const auto&) {
+        Value d = vm.heap().alloc<DictObj>();
+        auto& dict = vm.heap().get<DictObj>(d);
+        if (!vm.frames_.empty() && vm.frames_.back().module_ref.generation != 0) {
+            Value mod_v = Value::from_obj(vm.frames_.back().module_ref);
+            if (vm.heap().is<ModuleObj>(mod_v)) {
+                for (const auto& [k, v] : vm.heap().get<ModuleObj>(mod_v).attrs) {
+                    vm.heap().dict_set(dict, vm.heap().make_string(k), v);
+                }
+                return d;
+            }
+        }
+        for (const auto& [k, id] : vm.global_ids_) {
+            if (id < vm.global_present_.size() && vm.global_present_[id]) {
+                vm.heap().dict_set(dict, vm.heap().make_string(k), vm.global_values_[id]);
+            }
+        }
+        return d;
+    });
+    add_fn("locals", [](VM& vm, const auto&) {
+        return vm.call_value_sync(vm.get_global("globals"), {});
+    });
+    add_fn("vars", [](VM& vm, const auto& a) {
+        if (a.empty()) return vm.call_value_sync(vm.get_global("locals"), {});
+        Value d = vm.heap().alloc<DictObj>();
+        auto& dict = vm.heap().get<DictObj>(d);
+        if (vm.heap().is<ModuleObj>(a[0])) {
+            for (const auto& [k, v] : vm.heap().get<ModuleObj>(a[0]).attrs)
+                vm.heap().dict_set(dict, vm.heap().make_string(k), v);
+        } else if (vm.heap().is<InstanceObj>(a[0])) {
+            for (const auto& [k, v] : vm.heap().get<InstanceObj>(a[0]).fields)
+                vm.heap().dict_set(dict, vm.heap().make_string(k), v);
+        } else if (vm.heap().is<ClassObj>(a[0])) {
+            for (const auto& [k, v] : vm.heap().get<ClassObj>(a[0]).methods)
+                vm.heap().dict_set(dict, vm.heap().make_string(k), v);
+        }
+        return d;
+    });
+    add_fn("dir", [](VM& vm, const auto& a) {
+        std::vector<Value> keys;
+        Value d = a.empty() ? vm.call_value_sync(vm.get_global("locals"), {})
+                            : vm.call_value_sync(vm.get_global("vars"), {a[0]});
+        if (vm.heap().is<DictObj>(d)) {
+            for (const auto& e : vm.heap().get<DictObj>(d).entries) {
+                if (e.occupied) keys.push_back(e.key);
+            }
+        }
+        return vm.heap().alloc<ListObj>(ListObj{std::move(keys)});
+    });
+    add_fn("ascii", [](VM& vm, const auto& a) {
+        return vm.heap().make_string(vm.to_string_dunder(a.at(0), true));
+    });
+    add_fn("bytearray", [](VM& vm, const auto& a) {
+        if (a.empty()) return vm.heap().make_bytes("");
+        if (a[0].is_int()) return vm.heap().make_bytes(std::string(static_cast<size_t>(std::max<int64_t>(0, a[0].as_int())), '\0'));
+        if (vm.heap().is<BytesObj>(a[0])) return vm.heap().make_bytes(vm.heap().get<BytesObj>(a[0]).data);
+        if (vm.heap().is<StringObj>(a[0])) return vm.heap().make_bytes(vm.heap().get<StringObj>(a[0]).data);
+        return vm.heap().make_bytes("");
+    });
+    add_fn("memoryview", [](VM&, const auto& a) { return a.at(0); });
+    add_fn("__import__", [](VM& vm, const auto& a) {
+        return vm.import_module(vm.heap().get<StringObj>(a.at(0)).data);
+    });
+    add_fn("compile", [](VM&, const auto& a) { return a.at(0); });
+    add_fn("eval", [](VM& vm, const auto& a) {
+        std::string src = vm.heap().get<StringObj>(a.at(0)).data;
+        Lexer lex(src);
+        Parser parser(lex.tokenize());
+        auto mod = parser.parse_module();
+        Compiler comp(vm.heap());
+        auto chunk = comp.compile_module(mod, "<eval>");
+        return vm.execute(chunk);
+    });
+    add_fn("exec", [](VM& vm, const auto& a) {
+        std::string src = vm.heap().get<StringObj>(a.at(0)).data;
+        Lexer lex(src);
+        Parser parser(lex.tokenize());
+        auto mod = parser.parse_module();
+        Compiler comp(vm.heap());
+        auto chunk = comp.compile_module(mod, "<exec>");
+        vm.execute(chunk);
+        return Value::none();
+    });
 
     add_fn("open", [](VM& vm, const auto& a) {
         std::string path = vm.heap().get<StringObj>(a.at(0)).data;

@@ -964,8 +964,37 @@ void VM::register_stdlib_modules() {
         });
         m.attrs["ModuleType"] = heap_.alloc<ClassObj>(ClassObj{"module", {}, {}, {}});
         m.attrs["FunctionType"] = heap_.alloc<ClassObj>(ClassObj{"function", {}, {}, {}});
+        m.attrs["LambdaType"] = m.attrs["FunctionType"];
         m.attrs["MethodType"] = heap_.alloc<ClassObj>(ClassObj{"method", {}, {}, {}});
+        m.attrs["BuiltinFunctionType"] = heap_.alloc<ClassObj>(ClassObj{"builtin_function_or_method", {}, {}, {}});
+        m.attrs["BuiltinMethodType"] = m.attrs["BuiltinFunctionType"];
+        m.attrs["GeneratorType"] = heap_.alloc<ClassObj>(ClassObj{"generator", {}, {}, {}});
+        m.attrs["CoroutineType"] = heap_.alloc<ClassObj>(ClassObj{"coroutine", {}, {}, {}});
+        m.attrs["AsyncGeneratorType"] = heap_.alloc<ClassObj>(ClassObj{"async_generator", {}, {}, {}});
+        m.attrs["CodeType"] = heap_.alloc<ClassObj>(ClassObj{"code", {}, {}, {}});
+        m.attrs["FrameType"] = heap_.alloc<ClassObj>(ClassObj{"frame", {}, {}, {}});
+        m.attrs["TracebackType"] = heap_.alloc<ClassObj>(ClassObj{"traceback", {}, {}, {}});
+        m.attrs["CellType"] = heap_.alloc<ClassObj>(ClassObj{"cell", {}, {}, {}});
+        m.attrs["NoneType"] = heap_.alloc<ClassObj>(ClassObj{"NoneType", {}, {}, {}});
+        m.attrs["EllipsisType"] = heap_.alloc<ClassObj>(ClassObj{"ellipsis", {}, {}, {}});
+        m.attrs["NotImplementedType"] = heap_.alloc<ClassObj>(ClassObj{"NotImplementedType", {}, {}, {}});
+        m.attrs["GenericAlias"] = heap_.alloc<ClassObj>(ClassObj{"GenericAlias", {}, {}, {}});
+        m.attrs["UnionType"] = heap_.alloc<ClassObj>(ClassObj{"UnionType", {}, {}, {}});
+        m.attrs["GetSetDescriptorType"] = heap_.alloc<ClassObj>(ClassObj{"getset_descriptor", {}, {}, {}});
+        m.attrs["MemberDescriptorType"] = heap_.alloc<ClassObj>(ClassObj{"member_descriptor", {}, {}, {}});
+        m.attrs["MethodWrapperType"] = heap_.alloc<ClassObj>(ClassObj{"method-wrapper", {}, {}, {}});
+        m.attrs["WrapperDescriptorType"] = heap_.alloc<ClassObj>(ClassObj{"wrapper_descriptor", {}, {}, {}});
+        m.attrs["MethodDescriptorType"] = heap_.alloc<ClassObj>(ClassObj{"method_descriptor", {}, {}, {}});
+        m.attrs["ClassMethodDescriptorType"] = heap_.alloc<ClassObj>(ClassObj{"classmethod_descriptor", {}, {}, {}});
         m.attrs["MappingProxyType"] = get_global("dict");
+        m.attrs["DynamicClassAttribute"] = get_global("property");
+        m.attrs["new_class"] = heap_.alloc<BuiltinObj>(BuiltinObj{"types.new_class", [](VM& vm, const auto& a) {
+            std::string name = a.empty() ? "DynamicClass" : vm.heap().get<StringObj>(a[0]).data;
+            return vm.heap().alloc<ClassObj>(ClassObj{name, {}, {}, {}});
+        }, nullptr});
+        m.attrs["resolve_bases"] = heap_.alloc<BuiltinObj>(BuiltinObj{"types.resolve_bases", [](VM&, const auto& a) {
+            return a.empty() ? Value::none() : a[0];
+        }, nullptr});
     });
 
     // 21. struct (binary pack/unpack/calcsize for <, >, = + bBhHiIqQfd)
@@ -1143,6 +1172,36 @@ void VM::register_stdlib_modules() {
         m.attrs["import_module"] = heap_.alloc<BuiltinObj>(BuiltinObj{"importlib.import_module", [](VM& vm, const auto& a) {
             return vm.import_module(vm.heap().get<StringObj>(a.at(0)).data);
         }, nullptr});
+    });
+
+    // 25b. enum (Enum, IntEnum, StrEnum, Flag, IntFlag, EnumType, auto, unique, FlagBoundary)
+    add_mod("enum", [&](ModuleObj& m) {
+        Value enum_cls = heap_.alloc<ClassObj>(ClassObj{"Enum", {}, {}, {}});
+        m.attrs["Enum"] = enum_cls;
+        m.attrs["IntEnum"] = heap_.alloc<ClassObj>(ClassObj{"IntEnum", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["StrEnum"] = heap_.alloc<ClassObj>(ClassObj{"StrEnum", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["ReprEnum"] = heap_.alloc<ClassObj>(ClassObj{"ReprEnum", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["Flag"] = heap_.alloc<ClassObj>(ClassObj{"Flag", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["IntFlag"] = heap_.alloc<ClassObj>(ClassObj{"IntFlag", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["EnumType"] = get_global("type");
+        m.attrs["EnumMeta"] = get_global("type");
+        m.attrs["FlagBoundary"] = heap_.alloc<ClassObj>(ClassObj{"FlagBoundary", {enum_cls.as_obj()}, {}, {}});
+        m.attrs["STRICT"] = heap_.make_string("strict");
+        m.attrs["CONFORM"] = heap_.make_string("conform");
+        m.attrs["EJECT"] = heap_.make_string("eject");
+        m.attrs["KEEP"] = heap_.make_string("keep");
+        auto auto_counter = std::make_shared<int64_t>(0);
+        m.attrs["auto"] = heap_.alloc<BuiltinObj>(BuiltinObj{"enum.auto", [auto_counter](VM&, const auto&) {
+            return Value::from_int(++(*auto_counter));
+        }, nullptr});
+        m.attrs["unique"] = heap_.alloc<BuiltinObj>(BuiltinObj{"enum.unique", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        m.attrs["global_enum"] = m.attrs["unique"];
+        m.attrs["verify"] = heap_.alloc<BuiltinObj>(BuiltinObj{"enum.verify", [](VM& vm, const auto&) {
+            return vm.heap().alloc<BuiltinObj>(BuiltinObj{"enum.verify_dec", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        }, nullptr});
+        m.attrs["property"] = get_global("property");
+        m.attrs["member"] = m.attrs["unique"];
+        m.attrs["nonmember"] = m.attrs["unique"];
     });
 
     // 26. Internal C-module aliases used by Python stdlib .py wrappers
