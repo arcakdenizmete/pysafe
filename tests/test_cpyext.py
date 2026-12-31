@@ -1,0 +1,40 @@
+# Real CPython 3.14 C-API extension + new stdlib modules test
+# Runs identically on CPython 3.14 AND PySafeVM (zero libpython!)
+import _cextdemo
+import contextvars
+import struct
+import io
+import threading
+import types
+import errno
+import cmath
+
+print("cext_const:", _cextdemo.MAGIC, _cextdemo.TAG)
+print("cext_add:", _cextdemo.add_pair(19, 23))
+print("cext_sum_list:", _cextdemo.sum_list([10, 20, 30, 40]))
+print("cext_dict:", _cextdemo.make_info()["status"], _cextdemo.make_info()["code"])
+print("cext_fast:", round(_cextdemo.scale_fast(2.5, 4.0), 2))
+
+try:
+    _cextdemo.must_positive(-5)
+except ValueError:
+    print("cext_err: caught_ValueError")
+
+# New stdlib modules
+cv = contextvars.ContextVar("req_id", default=0)
+tok = cv.set(99)
+print("ctxvar:", cv.get())
+
+packed = struct.pack("<ihd", 42, -7, 3.5)
+print("struct:", struct.calcsize("<ihd"), struct.unpack("<ihd", packed))
+
+sio = io.StringIO()
+sio.write("hello ")
+sio.write("io")
+print("io:", sio.getvalue())
+
+with threading.Lock():
+    ns = types.SimpleNamespace(a=1, b="ok")
+    print("ns_errno:", ns.a, ns.b, errno.ENOENT, round(cmath.phase(1 + 1j), 4))
+
+print("CPYEXT_AND_STDLIB_ALL_OK")

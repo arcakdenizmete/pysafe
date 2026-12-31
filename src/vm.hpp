@@ -41,6 +41,9 @@ public:
     std::string format_value(Value v, const std::string& spec);
     std::string to_string_dunder(Value v, bool repr_mode = false);
     Value op_get_index(Value obj, Value idx);
+    void op_set_index(Value obj, Value idx, Value val);
+    Value op_get_attr(Value obj, const std::string& name);
+    void op_set_attr(Value obj, const std::string& name, Value val);
 
 private:
     static constexpr size_t MAX_FRAMES = 1000;
@@ -93,11 +96,8 @@ private:
     Value op_mul_slow(Value a, Value b);
     Value op_pow(Value a, Value b);
     bool op_in(Value item, Value container);
-    void op_set_index(Value obj, Value idx, Value val);
     void op_del_index(Value obj, Value idx);
     Value op_get_slice(Value obj, Value start, Value stop, Value step);
-    Value op_get_attr(Value obj, const std::string& name);
-    void op_set_attr(Value obj, const std::string& name, Value val);
     Value find_class_member(ObjRef cls_ref, const std::string& name, bool& found);
 
     void prepare_call(Value callee, const std::vector<Value>& args,

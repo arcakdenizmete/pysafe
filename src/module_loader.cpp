@@ -1,4 +1,5 @@
 #include "compiler.hpp"
+#include "cpyext.hpp"
 #include "ffi_bridge.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
@@ -222,6 +223,13 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
             }
         }
         if (!found_so.empty()) {
+            // First try CPython C-API emulation layer (PyInit_<stem>) — zero libpython!
+            Value ext_mod;
+            if (cpyext_try_load_module(*this, found_so, parts.back(), ext_mod)) {
+                modules_[full_name] = ext_mod;
+                return ext_mod;
+            }
+            // Otherwise fall back to plain C shared library via libffi!
             Value lib_val = ffi_load_library(*this, found_so);
             modules_[full_name] = lib_val;
             return lib_val;

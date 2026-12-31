@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -793,6 +794,369 @@ void VM::register_stdlib_modules() {
 
     // 16. Native libffi ctypes module
     register_ctypes_module(*this);
+
+    // 17. _contextvars & contextvars
+    auto build_contextvars = [&](ModuleObj& m) {
+        m.attrs["ContextVar"] = heap_.alloc<BuiltinObj>(BuiltinObj{
+            "ContextVar",
+            [](VM& vm, const auto& a) {
+                std::string name = vm.heap().get<StringObj>(a.at(0)).data;
+                auto val_box = std::make_shared<Value>(a.size() >= 2 ? a[1] : Value::none());
+                auto has_def = std::make_shared<bool>(a.size() >= 2);
+                ModuleObj cv;
+                cv.name = "ContextVar(" + name + ")";
+                cv.attrs["name"] = vm.heap().make_string(name);
+                cv.attrs["get"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.get", [val_box, has_def](VM&, const auto& ga) {
+                    if (*has_def) return *val_box;
+                    if (!ga.empty()) return ga[0];
+                    throw PyError("LookupError", "ContextVar has no value");
+                }, nullptr});
+                cv.attrs["set"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.set", [val_box, has_def](VM& vm2, const auto& sa) {
+                    Value prev = *val_box;
+                    *val_box = sa.at(0);
+                    *has_def = true;
+                    return prev;
+                }, nullptr});
+                cv.attrs["reset"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.reset", [val_box](VM&, const auto& ra) {
+                    *val_box = ra.at(0);
+                    return Value::none();
+                }, nullptr});
+                return vm.heap().alloc<ModuleObj>(std::move(cv));
+            },
+            [](VM& vm, const auto& a, const auto& kw) {
+                std::string name = vm.heap().get<StringObj>(a.at(0)).data;
+                Value def = Value::none();
+                bool has_d = false;
+                if (a.size() >= 2) { def = a[1]; has_d = true; }
+                for (const auto& [k, v] : kw) if (k == "default") { def = v; has_d = true; }
+                auto val_box = std::make_shared<Value>(def);
+                auto has_def = std::make_shared<bool>(has_d);
+                ModuleObj cv;
+                cv.name = "ContextVar(" + name + ")";
+                cv.attrs["name"] = vm.heap().make_string(name);
+                cv.attrs["get"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.get", [val_box, has_def](VM&, const auto& ga) {
+                    if (*has_def) return *val_box;
+                    if (!ga.empty()) return ga[0];
+                    throw PyError("LookupError", "ContextVar has no value");
+                }, nullptr});
+                cv.attrs["set"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.set", [val_box, has_def](VM&, const auto& sa) {
+                    Value prev = *val_box;
+                    *val_box = sa.at(0);
+                    *has_def = true;
+                    return prev;
+                }, nullptr});
+                cv.attrs["reset"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"ContextVar.reset", [val_box](VM&, const auto& ra) {
+                    *val_box = ra.at(0);
+                    return Value::none();
+                }, nullptr});
+                return vm.heap().alloc<ModuleObj>(std::move(cv));
+            }
+        });
+        m.attrs["Context"] = heap_.alloc<ClassObj>(ClassObj{"Context", {}, {}, {}});
+        m.attrs["Token"] = heap_.alloc<ClassObj>(ClassObj{"Token", {}, {}, {}});
+        m.attrs["copy_context"] = heap_.alloc<BuiltinObj>(BuiltinObj{"copy_context", [](VM& vm, const auto&) {
+            return vm.heap().alloc<DictObj>();
+        }, nullptr});
+    };
+    add_mod("_contextvars", build_contextvars);
+    add_mod("contextvars", build_contextvars);
+
+    // 18. warnings
+    add_mod("warnings", [&](ModuleObj& m) {
+        m.attrs["warn"] = heap_.alloc<BuiltinObj>(BuiltinObj{"warnings.warn", [](VM&, const auto&) { return Value::none(); }, nullptr});
+        m.attrs["filterwarnings"] = heap_.alloc<BuiltinObj>(BuiltinObj{"warnings.filterwarnings", [](VM&, const auto&) { return Value::none(); }, nullptr});
+        m.attrs["simplefilter"] = heap_.alloc<BuiltinObj>(BuiltinObj{"warnings.simplefilter", [](VM&, const auto&) { return Value::none(); }, nullptr});
+        m.attrs["catch_warnings"] = heap_.alloc<BuiltinObj>(BuiltinObj{"warnings.catch_warnings", [](VM& vm, const auto&) {
+            ModuleObj cm; cm.name = "catch_warnings";
+            cm.attrs["__enter__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"__enter__", [](VM& vm2, const auto&) { return vm2.heap().alloc<ListObj>(); }, nullptr});
+            cm.attrs["__exit__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"__exit__", [](VM&, const auto&) { return Value::from_bool(false); }, nullptr});
+            return vm.heap().alloc<ModuleObj>(std::move(cm));
+        }, nullptr});
+    });
+
+    // 19. _thread & threading
+    auto make_lock = [](VM& vm, const auto&) {
+        ModuleObj lk; lk.name = "Lock";
+        lk.attrs["acquire"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Lock.acquire", [](VM&, const auto&) { return Value::from_bool(true); }, nullptr});
+        lk.attrs["release"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Lock.release", [](VM&, const auto&) { return Value::none(); }, nullptr});
+        lk.attrs["__enter__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Lock.__enter__", [](VM&, const auto&) { return Value::from_bool(true); }, nullptr});
+        lk.attrs["__exit__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Lock.__exit__", [](VM&, const auto&) { return Value::from_bool(false); }, nullptr});
+        return vm.heap().alloc<ModuleObj>(std::move(lk));
+    };
+    add_mod("_thread", [&](ModuleObj& m) {
+        m.attrs["allocate_lock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"allocate_lock", make_lock, nullptr});
+        m.attrs["RLock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"RLock", make_lock, nullptr});
+        m.attrs["get_ident"] = heap_.alloc<BuiltinObj>(BuiltinObj{"get_ident", [](VM&, const auto&) { return Value::from_int(1); }, nullptr});
+        m.attrs["_local"] = heap_.alloc<ClassObj>(ClassObj{"_local", {}, {}, {}});
+    });
+    add_mod("threading", [&](ModuleObj& m) {
+        m.attrs["Lock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"Lock", make_lock, nullptr});
+        m.attrs["RLock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"RLock", make_lock, nullptr});
+        m.attrs["local"] = heap_.alloc<ClassObj>(ClassObj{"local", {}, {}, {}});
+        m.attrs["get_ident"] = heap_.alloc<BuiltinObj>(BuiltinObj{"get_ident", [](VM&, const auto&) { return Value::from_int(1); }, nullptr});
+    });
+
+    // 20. weakref, errno, atexit, signal, platform, stat, posix, inspect, types
+    add_mod("weakref", [&](ModuleObj& m) {
+        m.attrs["ref"] = heap_.alloc<BuiltinObj>(BuiltinObj{"weakref.ref", [](VM& vm, const auto& a) {
+            Value target = a.at(0);
+            return vm.heap().alloc<BuiltinObj>(BuiltinObj{"weakref_call", [target](VM&, const auto&) { return target; }, nullptr});
+        }, nullptr});
+        m.attrs["proxy"] = heap_.alloc<BuiltinObj>(BuiltinObj{"weakref.proxy", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        m.attrs["WeakKeyDictionary"] = get_global("dict");
+        m.attrs["WeakValueDictionary"] = get_global("dict");
+    });
+
+    add_mod("errno", [&](ModuleObj& m) {
+        m.attrs["EPERM"] = Value::from_int(1);
+        m.attrs["ENOENT"] = Value::from_int(2);
+        m.attrs["EINTR"] = Value::from_int(4);
+        m.attrs["EAGAIN"] = Value::from_int(11);
+        m.attrs["EACCES"] = Value::from_int(13);
+        m.attrs["EEXIST"] = Value::from_int(17);
+        m.attrs["ENOTDIR"] = Value::from_int(20);
+        m.attrs["EISDIR"] = Value::from_int(21);
+        m.attrs["EINVAL"] = Value::from_int(22);
+    });
+
+    add_mod("atexit", [&](ModuleObj& m) {
+        m.attrs["register"] = heap_.alloc<BuiltinObj>(BuiltinObj{"atexit.register", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        m.attrs["unregister"] = heap_.alloc<BuiltinObj>(BuiltinObj{"atexit.unregister", [](VM&, const auto&) { return Value::none(); }, nullptr});
+    });
+
+    add_mod("signal", [&](ModuleObj& m) {
+        m.attrs["SIGINT"] = Value::from_int(2);
+        m.attrs["SIGKILL"] = Value::from_int(9);
+        m.attrs["SIGTERM"] = Value::from_int(15);
+        m.attrs["signal"] = heap_.alloc<BuiltinObj>(BuiltinObj{"signal.signal", [](VM&, const auto&) { return Value::none(); }, nullptr});
+    });
+
+    add_mod("platform", [&](ModuleObj& m) {
+        m.attrs["system"] = heap_.alloc<BuiltinObj>(BuiltinObj{"platform.system", [](VM& vm, const auto&) { return vm.heap().make_string("Linux"); }, nullptr});
+        m.attrs["machine"] = heap_.alloc<BuiltinObj>(BuiltinObj{"platform.machine", [](VM& vm, const auto&) { return vm.heap().make_string("x86_64"); }, nullptr});
+        m.attrs["python_version"] = heap_.alloc<BuiltinObj>(BuiltinObj{"platform.python_version", [](VM& vm, const auto&) { return vm.heap().make_string("3.14.0"); }, nullptr});
+        m.attrs["platform"] = heap_.alloc<BuiltinObj>(BuiltinObj{"platform.platform", [](VM& vm, const auto&) { return vm.heap().make_string("Linux-x86_64-PySafeVM"); }, nullptr});
+    });
+
+    add_mod("stat", [&](ModuleObj& m) {
+        m.attrs["S_ISDIR"] = heap_.alloc<BuiltinObj>(BuiltinObj{"S_ISDIR", [](VM&, const auto& a) { return Value::from_bool((a.at(0).as_int() & 0170000) == 0040000); }, nullptr});
+        m.attrs["S_ISREG"] = heap_.alloc<BuiltinObj>(BuiltinObj{"S_ISREG", [](VM&, const auto& a) { return Value::from_bool((a.at(0).as_int() & 0170000) == 0100000); }, nullptr});
+    });
+    modules_["posix"] = modules_["os"];
+
+    add_mod("inspect", [&](ModuleObj& m) {
+        m.attrs["isfunction"] = heap_.alloc<BuiltinObj>(BuiltinObj{"isfunction", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is<FunctionObj>(a.at(0))); }, nullptr});
+        m.attrs["isclass"] = heap_.alloc<BuiltinObj>(BuiltinObj{"isclass", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is<ClassObj>(a.at(0))); }, nullptr});
+        m.attrs["ismethod"] = heap_.alloc<BuiltinObj>(BuiltinObj{"ismethod", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is<BoundMethodObj>(a.at(0))); }, nullptr});
+        m.attrs["ismodule"] = heap_.alloc<BuiltinObj>(BuiltinObj{"ismodule", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is<ModuleObj>(a.at(0))); }, nullptr});
+        m.attrs["isbuiltin"] = heap_.alloc<BuiltinObj>(BuiltinObj{"isbuiltin", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is<BuiltinObj>(a.at(0))); }, nullptr});
+    });
+
+    add_mod("types", [&](ModuleObj& m) {
+        m.attrs["SimpleNamespace"] = heap_.alloc<BuiltinObj>(BuiltinObj{
+            "SimpleNamespace",
+            [](VM& vm, const auto&) { return vm.heap().alloc<ModuleObj>(ModuleObj{"SimpleNamespace", "", {}}); },
+            [](VM& vm, const auto&, const auto& kw) {
+                ModuleObj ns{"SimpleNamespace", "", {}};
+                for (const auto& [k, v] : kw) ns.attrs[k] = v;
+                return vm.heap().alloc<ModuleObj>(std::move(ns));
+            }
+        });
+        m.attrs["ModuleType"] = heap_.alloc<ClassObj>(ClassObj{"module", {}, {}, {}});
+        m.attrs["FunctionType"] = heap_.alloc<ClassObj>(ClassObj{"function", {}, {}, {}});
+        m.attrs["MethodType"] = heap_.alloc<ClassObj>(ClassObj{"method", {}, {}, {}});
+        m.attrs["MappingProxyType"] = get_global("dict");
+    });
+
+    // 21. struct (binary pack/unpack/calcsize for <, >, = + bBhHiIqQfd)
+    add_mod("struct", [&](ModuleObj& m) {
+        auto fmt_size = [](const std::string& fmt) -> size_t {
+            size_t total = 0;
+            for (char c : fmt) {
+                switch (c) {
+                    case 'b': case 'B': case 'c': case '?': total += 1; break;
+                    case 'h': case 'H': total += 2; break;
+                    case 'i': case 'I': case 'f': total += 4; break;
+                    case 'q': case 'Q': case 'd': total += 8; break;
+                    default: break;
+                }
+            }
+            return total;
+        };
+        m.attrs["calcsize"] = heap_.alloc<BuiltinObj>(BuiltinObj{"struct.calcsize", [fmt_size](VM& vm, const auto& a) {
+            return Value::from_int(static_cast<int64_t>(fmt_size(vm.heap().get<StringObj>(a.at(0)).data)));
+        }, nullptr});
+        m.attrs["pack"] = heap_.alloc<BuiltinObj>(BuiltinObj{"struct.pack", [](VM& vm, const auto& a) {
+            const std::string& fmt = vm.heap().get<StringObj>(a.at(0)).data;
+            bool big = (!fmt.empty() && (fmt[0] == '>' || fmt[0] == '!'));
+            std::string out;
+            size_t ai = 1;
+            auto append_bytes = [&](const void* ptr, size_t n) {
+                const auto* p = static_cast<const char*>(ptr);
+                if (!big) out.append(p, n);
+                else for (size_t i = n; i > 0; --i) out.push_back(p[i - 1]);
+            };
+            for (char c : fmt) {
+                if (c == '<' || c == '>' || c == '=' || c == '!' || c == '@' || c == ' ') continue;
+                Value v = a.at(ai++);
+                switch (c) {
+                    case 'b': { int8_t x = static_cast<int8_t>(v.as_int()); append_bytes(&x, 1); break; }
+                    case 'B': { uint8_t x = static_cast<uint8_t>(v.as_int()); append_bytes(&x, 1); break; }
+                    case 'h': { int16_t x = static_cast<int16_t>(v.as_int()); append_bytes(&x, 2); break; }
+                    case 'H': { uint16_t x = static_cast<uint16_t>(v.as_int()); append_bytes(&x, 2); break; }
+                    case 'i': { int32_t x = static_cast<int32_t>(v.as_int()); append_bytes(&x, 4); break; }
+                    case 'I': { uint32_t x = static_cast<uint32_t>(v.as_int()); append_bytes(&x, 4); break; }
+                    case 'q': { int64_t x = v.as_int(); append_bytes(&x, 8); break; }
+                    case 'Q': { uint64_t x = static_cast<uint64_t>(v.as_int()); append_bytes(&x, 8); break; }
+                    case 'f': { float x = static_cast<float>(v.as_number_double()); append_bytes(&x, 4); break; }
+                    case 'd': { double x = v.as_number_double(); append_bytes(&x, 8); break; }
+                    default: break;
+                }
+            }
+            return vm.heap().make_bytes(std::move(out));
+        }, nullptr});
+        m.attrs["unpack"] = heap_.alloc<BuiltinObj>(BuiltinObj{"struct.unpack", [](VM& vm, const auto& a) {
+            const std::string& fmt = vm.heap().get<StringObj>(a.at(0)).data;
+            const std::string& buf = vm.heap().get<BytesObj>(a.at(1)).data;
+            bool big = (!fmt.empty() && (fmt[0] == '>' || fmt[0] == '!'));
+            std::vector<Value> res;
+            size_t off = 0;
+            auto read_bytes = [&](void* dst, size_t n) {
+                if (off + n > buf.size()) throw PyError("ValueError", "struct.unpack buffer too short");
+                auto* p = static_cast<char*>(dst);
+                if (!big) std::memcpy(p, buf.data() + off, n);
+                else for (size_t i = 0; i < n; ++i) p[i] = buf[off + n - 1 - i];
+                off += n;
+            };
+            for (char c : fmt) {
+                if (c == '<' || c == '>' || c == '=' || c == '!' || c == '@' || c == ' ') continue;
+                switch (c) {
+                    case 'b': { int8_t x = 0; read_bytes(&x, 1); res.push_back(Value::from_int(x)); break; }
+                    case 'B': { uint8_t x = 0; read_bytes(&x, 1); res.push_back(Value::from_int(x)); break; }
+                    case 'h': { int16_t x = 0; read_bytes(&x, 2); res.push_back(Value::from_int(x)); break; }
+                    case 'H': { uint16_t x = 0; read_bytes(&x, 2); res.push_back(Value::from_int(x)); break; }
+                    case 'i': { int32_t x = 0; read_bytes(&x, 4); res.push_back(Value::from_int(x)); break; }
+                    case 'I': { uint32_t x = 0; read_bytes(&x, 4); res.push_back(Value::from_int(x)); break; }
+                    case 'q': { int64_t x = 0; read_bytes(&x, 8); res.push_back(Value::from_int(x)); break; }
+                    case 'Q': { uint64_t x = 0; read_bytes(&x, 8); res.push_back(Value::from_int(static_cast<int64_t>(x))); break; }
+                    case 'f': { float x = 0; read_bytes(&x, 4); res.push_back(Value::from_float(x)); break; }
+                    case 'd': { double x = 0; read_bytes(&x, 8); res.push_back(Value::from_float(x)); break; }
+                    default: break;
+                }
+            }
+            return vm.heap().alloc<TupleObj>(TupleObj{std::move(res)});
+        }, nullptr});
+    });
+
+    // 22. io & _io (StringIO, BytesIO)
+    auto build_io = [&](ModuleObj& m) {
+        m.attrs["DEFAULT_BUFFER_SIZE"] = Value::from_int(8192);
+        auto make_mem_io = [](bool is_bytes) {
+            return [is_bytes](VM& vm, const auto& a) {
+                auto buf = std::make_shared<std::string>();
+                if (!a.empty()) {
+                    *buf = vm.heap().is<BytesObj>(a[0]) ? vm.heap().get<BytesObj>(a[0]).data : vm.heap().get<StringObj>(a[0]).data;
+                }
+                ModuleObj io_obj; io_obj.name = is_bytes ? "BytesIO" : "StringIO";
+                io_obj.attrs["write"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"write", [buf](VM& vm2, const auto& wa) {
+                    const std::string& s = vm2.heap().is<BytesObj>(wa.at(0)) ? vm2.heap().get<BytesObj>(wa[0]).data : vm2.heap().get<StringObj>(wa[0]).data;
+                    *buf += s;
+                    return Value::from_int(static_cast<int64_t>(s.size()));
+                }, nullptr});
+                io_obj.attrs["getvalue"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"getvalue", [buf, is_bytes](VM& vm2, const auto&) {
+                    return is_bytes ? vm2.heap().make_bytes(*buf) : vm2.heap().make_string(*buf);
+                }, nullptr});
+                io_obj.attrs["read"] = io_obj.attrs["getvalue"];
+                io_obj.attrs["close"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"close", [](VM&, const auto&) { return Value::none(); }, nullptr});
+                Value v = vm.heap().alloc<ModuleObj>(std::move(io_obj));
+                vm.heap().get<ModuleObj>(v).attrs["__enter__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"__enter__", [v](VM&, const auto&) { return v; }, nullptr});
+                vm.heap().get<ModuleObj>(v).attrs["__exit__"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"__exit__", [](VM&, const auto&) { return Value::from_bool(false); }, nullptr});
+                return v;
+            };
+        };
+        m.attrs["StringIO"] = heap_.alloc<BuiltinObj>(BuiltinObj{"StringIO", make_mem_io(false), nullptr});
+        m.attrs["BytesIO"] = heap_.alloc<BuiltinObj>(BuiltinObj{"BytesIO", make_mem_io(true), nullptr});
+        m.attrs["IOBase"] = heap_.alloc<ClassObj>(ClassObj{"IOBase", {}, {}, {}});
+    };
+    add_mod("io", build_io);
+    add_mod("_io", build_io);
+
+    // 23. cmath
+    add_mod("cmath", [&](ModuleObj& m) {
+        m.attrs["pi"] = Value::from_float(3.14159265358979323846);
+        m.attrs["e"] = Value::from_float(2.71828182845904523536);
+        m.attrs["phase"] = heap_.alloc<BuiltinObj>(BuiltinObj{"cmath.phase", [](VM& vm, const auto& a) {
+            if (vm.heap().is<ComplexObj>(a.at(0))) {
+                const auto& c = vm.heap().get<ComplexObj>(a[0]);
+                return Value::from_float(std::atan2(c.imag, c.real));
+            }
+            return Value::from_float(a[0].as_number_double() < 0 ? 3.14159265358979323846 : 0.0);
+        }, nullptr});
+        m.attrs["rect"] = heap_.alloc<BuiltinObj>(BuiltinObj{"cmath.rect", [](VM& vm, const auto& a) {
+            double r = a.at(0).as_number_double(), phi = a.at(1).as_number_double();
+            return vm.heap().alloc<ComplexObj>(ComplexObj{r * std::cos(phi), r * std::sin(phi)});
+        }, nullptr});
+    });
+
+    // 24. builtins module (exposes all VM builtins for `import builtins`)
+    add_mod("builtins", [&](ModuleObj& m) {
+        for (const auto& [k, id] : global_ids_) {
+            if (id < global_present_.size() && global_present_[id]) {
+                m.attrs[k] = global_values_[id];
+            }
+        }
+        m.attrs["__build_class__"] = heap_.alloc<BuiltinObj>(BuiltinObj{"__build_class__", [](VM&, const auto&) { return Value::none(); }, nullptr});
+    });
+
+    // 25. codecs, _codecs, locale, textwrap, fnmatch, glob, tempfile, shutil, importlib, subprocess
+    auto build_codecs = [&](ModuleObj& m) {
+        m.attrs["utf_8_encode"] = heap_.alloc<BuiltinObj>(BuiltinObj{"utf_8_encode", [](VM& vm, const auto& a) {
+            const std::string& s = vm.heap().get<StringObj>(a.at(0)).data;
+            return vm.heap().alloc<TupleObj>(TupleObj{{vm.heap().make_bytes(s), Value::from_int(static_cast<int64_t>(s.size()))}});
+        }, nullptr});
+        m.attrs["utf_8_decode"] = heap_.alloc<BuiltinObj>(BuiltinObj{"utf_8_decode", [](VM& vm, const auto& a) {
+            const std::string& s = vm.heap().is<BytesObj>(a.at(0)) ? vm.heap().get<BytesObj>(a[0]).data : vm.heap().get<StringObj>(a[0]).data;
+            return vm.heap().alloc<TupleObj>(TupleObj{{vm.heap().make_string(s), Value::from_int(static_cast<int64_t>(s.size()))}});
+        }, nullptr});
+        m.attrs["lookup"] = heap_.alloc<BuiltinObj>(BuiltinObj{"codecs.lookup", [](VM&, const auto&) { return Value::none(); }, nullptr});
+    };
+    add_mod("codecs", build_codecs);
+    add_mod("_codecs", build_codecs);
+
+    add_mod("locale", [&](ModuleObj& m) {
+        m.attrs["getpreferredencoding"] = heap_.alloc<BuiltinObj>(BuiltinObj{"locale.getpreferredencoding", [](VM& vm, const auto&) {
+            return vm.heap().make_string("UTF-8");
+        }, nullptr});
+        m.attrs["getencoding"] = m.attrs["getpreferredencoding"];
+    });
+
+    add_mod("textwrap", [&](ModuleObj& m) {
+        m.attrs["dedent"] = heap_.alloc<BuiltinObj>(BuiltinObj{"textwrap.dedent", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        m.attrs["indent"] = heap_.alloc<BuiltinObj>(BuiltinObj{"textwrap.indent", [](VM& vm, const auto& a) {
+            std::string txt = vm.heap().get<StringObj>(a.at(0)).data;
+            std::string pre = vm.heap().get<StringObj>(a.at(1)).data;
+            return vm.heap().make_string(pre + txt);
+        }, nullptr});
+    });
+
+    add_mod("importlib", [&](ModuleObj& m) {
+        m.attrs["import_module"] = heap_.alloc<BuiltinObj>(BuiltinObj{"importlib.import_module", [](VM& vm, const auto& a) {
+            return vm.import_module(vm.heap().get<StringObj>(a.at(0)).data);
+        }, nullptr});
+    });
+
+    // 26. Internal C-module aliases used by Python stdlib .py wrappers
+    modules_["_operator"] = modules_["operator"];
+    modules_["_collections"] = modules_["collections"];
+    modules_["_functools"] = modules_["functools"];
+    modules_["_abc"] = modules_["abc"];
+    modules_["_random"] = modules_["random"];
+    modules_["_json"] = modules_["json"];
+    modules_["_weakref"] = modules_["weakref"];
+    modules_["_warnings"] = modules_["warnings"];
+    modules_["_struct"] = modules_["struct"];
+    modules_["_signal"] = modules_["signal"];
+    modules_["_stat"] = modules_["stat"];
 }
 
 } // namespace pysafe

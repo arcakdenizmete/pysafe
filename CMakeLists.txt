@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pysafe VERSION 0.2.0 LANGUAGES CXX)
+project(pysafe VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,8 @@ add_library(pysafe_core STATIC
     src/elf_emitter.cpp
     src/pkg_manager.cpp
     src/ffi_bridge.cpp
+    src/cpyext.cpp
+    src/cpyext_full.cpp
 )
 
 target_include_directories(pysafe_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -55,6 +57,8 @@ endif()
 
 add_executable(pysafe src/main.cpp)
 target_link_libraries(pysafe PRIVATE pysafe_core)
+# Export cpyext C-API symbols from the pysafe executable so dlopen'd .cpython-*.so extensions resolve them!
+target_link_options(pysafe PRIVATE -rdynamic)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_compile_options(pysafe PRIVATE -O3)
     if(PYSAFE_NATIVE)
@@ -70,6 +74,7 @@ endif()
 install(TARGETS pysafe RUNTIME DESTINATION bin)
 install(TARGETS pysafe_core ARCHIVE DESTINATION lib/pysafe)
 install(DIRECTORY src/ DESTINATION include/pysafe FILES_MATCHING PATTERN "*.hpp")
+install(DIRECTORY include/ DESTINATION include/pysafe FILES_MATCHING PATTERN "*.h")
 install(FILES README.md LICENSE DESTINATION share/doc/pysafe)
 
 set(CPACK_PACKAGE_NAME "pysafe")

@@ -318,7 +318,7 @@ void emit_elf_executable(const std::string& source_path,
             inc_dir  = "/usr/include/pysafe";
         }
     }
-    std::string cmd = "/usr/bin/g++ -std=c++23 -O3 -march=native -I\"" + inc_dir + "\" \"" +
+    std::string cmd = "/usr/bin/g++ -std=c++23 -O3 -march=native -rdynamic -I\"" + inc_dir + "\" \"" +
                       tmp_cpp.string() + "\" \"" + lib_path + "\" -lz -lcurl -lffi -ldl -o \"" + output_elf_path + "\"";
 
     int rc = std::system(cmd.c_str());
