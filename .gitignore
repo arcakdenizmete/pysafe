@@ -1,0 +1,12 @@
+build-release/
+build-san/
+build-pkg/
+dist/
+*.psbc
+*.elf
+*.o
+*.a
+*.so
+__pycache__/
+.venv/
+venv/
