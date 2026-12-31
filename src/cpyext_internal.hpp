@@ -129,5 +129,6 @@ CpyObject* box_val(pysafe::Value v);
 CpyObject* box_persistent(pysafe::Value v);
 void add_methods_to_module(pysafe::VM& vm, pysafe::Value mod_val, CpyMethodDef* methods);
 void force_link_full_capi();
+void force_link_complete_capi();
 
 } // namespace pysafe::cpyext_detail

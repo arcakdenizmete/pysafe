@@ -840,6 +840,7 @@ namespace pysafe {
 bool cpyext_try_load_module(VM& vm, const std::string& so_path,
                             const std::string& module_name, Value& out_module) {
     pysafe::cpyext_detail::force_link_full_capi();
+    pysafe::cpyext_detail::force_link_complete_capi();
     void* raw = dlopen(so_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
     if (!raw) return false;
 

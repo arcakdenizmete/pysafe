@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pysafe VERSION 0.3.0 LANGUAGES CXX)
+project(pysafe VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ add_library(pysafe_core STATIC
     src/ffi_bridge.cpp
     src/cpyext.cpp
     src/cpyext_full.cpp
+    src/cpyext_complete.cpp
 )
 
 target_include_directories(pysafe_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
