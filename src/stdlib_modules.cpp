@@ -675,11 +675,57 @@ void VM::register_stdlib_modules() {
     add_mod("operator", [&](ModuleObj& m) {
         auto f = [&](const std::string& n, NativeFn fn) { m.attrs[n] = heap_.alloc<BuiltinObj>(BuiltinObj{"operator." + n, std::move(fn)}); };
         f("add", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() + a.at(1).as_int()); });
+        f("sub", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() - a.at(1).as_int()); });
         f("mul", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() * a.at(1).as_int()); });
+        f("truediv", [](VM&, const auto& a) { return Value::from_float(a.at(0).as_number_double() / a.at(1).as_number_double()); });
+        f("floordiv", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() / a.at(1).as_int()); });
+        f("mod", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() % a.at(1).as_int()); });
+        f("pow", [](VM&, const auto& a) { return Value::from_float(std::pow(a.at(0).as_number_double(), a.at(1).as_number_double())); });
+        f("neg", [](VM&, const auto& a) { return a.at(0).is_int() ? Value::from_int(-a[0].as_int()) : Value::from_float(-a[0].as_number_double()); });
+        f("pos", [](VM&, const auto& a) { return a.at(0); });
+        f("abs", [](VM&, const auto& a) { return a.at(0).is_int() ? Value::from_int(std::llabs(a[0].as_int())) : Value::from_float(std::fabs(a[0].as_number_double())); });
+        f("inv", [](VM&, const auto& a) { return Value::from_int(~a.at(0).as_int()); });
+        f("invert", [](VM&, const auto& a) { return Value::from_int(~a.at(0).as_int()); });
+        f("and_", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() & a.at(1).as_int()); });
+        f("or_", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() | a.at(1).as_int()); });
+        f("xor", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() ^ a.at(1).as_int()); });
+        f("lshift", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() << a.at(1).as_int()); });
+        f("rshift", [](VM&, const auto& a) { return Value::from_int(a.at(0).as_int() >> a.at(1).as_int()); });
+        f("index", [](VM&, const auto& a) {
+            if (a.at(0).is_int()) return a[0];
+            if (a[0].is_bool()) return Value::from_int(a[0].as_bool() ? 1 : 0);
+            throw PyError("TypeError", "object cannot be interpreted as an integer");
+        });
+        f("truth", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().is_truthy(a.at(0))); });
+        f("not_", [](VM& vm, const auto& a) { return Value::from_bool(!vm.heap().is_truthy(a.at(0))); });
+        f("eq", [](VM& vm, const auto& a) { return Value::from_bool(vm.heap().values_equal(a.at(0), a.at(1))); });
+        f("ne", [](VM& vm, const auto& a) { return Value::from_bool(!vm.heap().values_equal(a.at(0), a.at(1))); });
+        f("lt", [](VM& vm, const auto& a) { return Value::from_bool(vm.compare_order(a.at(0), a.at(1)) < 0); });
+        f("le", [](VM& vm, const auto& a) { return Value::from_bool(vm.compare_order(a.at(0), a.at(1)) <= 0); });
+        f("gt", [](VM& vm, const auto& a) { return Value::from_bool(vm.compare_order(a.at(0), a.at(1)) > 0); });
+        f("ge", [](VM& vm, const auto& a) { return Value::from_bool(vm.compare_order(a.at(0), a.at(1)) >= 0); });
+        f("is_", [](VM&, const auto& a) { return Value::from_bool(a.at(0).raw_bits() == a.at(1).raw_bits()); });
+        f("is_not", [](VM&, const auto& a) { return Value::from_bool(a.at(0).raw_bits() != a.at(1).raw_bits()); });
+        f("getitem", [](VM& vm, const auto& a) { return vm.op_get_index(a.at(0), a.at(1)); });
+        f("setitem", [](VM& vm, const auto& a) { vm.op_set_index(a.at(0), a.at(1), a.at(2)); return Value::none(); });
         f("itemgetter", [](VM& vm, const auto& a) {
             Value key = a.at(0);
             return vm.heap().alloc<BuiltinObj>(BuiltinObj{"itemgetter", [key](VM& vm2, const auto& b) {
                 return vm2.op_get_index(b.at(0), key);
+            }});
+        });
+        f("attrgetter", [](VM& vm, const auto& a) {
+            std::string attr = vm.heap().get<StringObj>(a.at(0)).data;
+            return vm.heap().alloc<BuiltinObj>(BuiltinObj{"attrgetter", [attr](VM& vm2, const auto& b) {
+                return vm2.op_get_attr(b.at(0), attr);
+            }});
+        });
+        f("methodcaller", [](VM& vm, const auto& a) {
+            std::string name = vm.heap().get<StringObj>(a.at(0)).data;
+            std::vector<Value> extra(a.begin() + 1, a.end());
+            return vm.heap().alloc<BuiltinObj>(BuiltinObj{"methodcaller", [name, extra](VM& vm2, const auto& b) {
+                Value fn = vm2.op_get_attr(b.at(0), name);
+                return vm2.call_value_sync(fn, extra);
             }});
         });
     });
