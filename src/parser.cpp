@@ -46,6 +46,7 @@ std::vector<StmtPtr> Parser::parse_block() {
     } else {
         while (!check(TokenKind::NEWLINE) && !check(TokenKind::END_OF_FILE) && !check(TokenKind::DEDENT)) {
             body.push_back(parse_simple_stmt());
+            if (pos_ > 0 && tokens_[pos_ - 1].kind == TokenKind::NEWLINE) return body;
         }
         match(TokenKind::NEWLINE);
     }
@@ -196,23 +197,30 @@ StmtPtr Parser::parse_for(bool is_async) {
     return make_stmt<ForStmt>(ln, std::move(target), std::move(iter), std::move(body), std::move(else_body), is_async);
 }
 
-void Parser::skip_type_annotation() {
+std::string Parser::skip_type_annotation() {
     int depth = 0;
+    std::string ann;
     while (!check(TokenKind::END_OF_FILE)) {
         TokenKind k = peek().kind;
         if (k == TokenKind::LPAREN || k == TokenKind::LBRACKET || k == TokenKind::LBRACE) {
-            ++depth; advance();
+            ++depth;
+            ann += peek().text;
+            advance();
         } else if (k == TokenKind::RPAREN || k == TokenKind::RBRACKET || k == TokenKind::RBRACE) {
             if (depth == 0) break;
-            --depth; advance();
+            --depth;
+            ann += peek().text;
+            advance();
         } else if (depth == 0 && (k == TokenKind::COMMA || k == TokenKind::ASSIGN ||
                                   k == TokenKind::COLON || k == TokenKind::NEWLINE ||
                                   k == TokenKind::SEMICOLON)) {
             break;
         } else {
+            ann += peek().text;
             advance();
         }
     }
+    return ann;
 }
 
 std::vector<ParamDef> Parser::parse_params(TokenKind end_tok) {
@@ -645,17 +653,22 @@ StmtPtr Parser::parse_simple_stmt() {
 
     ExprPtr lhs = parse_expr_or_tuple(true);
 
-    // Optional variable type annotation: `x: int = 5`
+    // Optional variable type annotation: `x: int = 5` or `x: int`
     if (match(TokenKind::COLON)) {
-        skip_type_annotation();
+        std::string ann_str = skip_type_annotation();
+        ExprPtr rhs;
         if (match(TokenKind::ASSIGN)) {
-            ExprPtr rhs = parse_expr_or_tuple();
-            match(TokenKind::SEMICOLON); match(TokenKind::NEWLINE);
+            rhs = parse_expr_or_tuple();
+        }
+        match(TokenKind::SEMICOLON); match(TokenKind::NEWLINE);
+        if (auto* ne = std::get_if<VarExpr>(&lhs->node)) {
+            return make_stmt<AnnAssignStmt>(ln, ne->name, std::move(ann_str), std::move(rhs));
+        }
+        if (rhs) {
             std::vector<ExprPtr> targets;
             targets.push_back(std::move(lhs));
             return make_stmt<AssignStmt>(ln, std::move(targets), std::move(rhs));
         }
-        match(TokenKind::SEMICOLON); match(TokenKind::NEWLINE);
         return make_stmt<PassStmt>(ln);
     }
 

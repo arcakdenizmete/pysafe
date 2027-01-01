@@ -396,6 +396,11 @@ public:
     }
 
     bool is_truthy(Value v) const;
+    // Hook letting the VM evaluate __bool__/__len__ on user-defined instances.
+    using TruthHook = bool (*)(void* ctx, Value v, bool& result);
+    void set_truth_hook(TruthHook h, void* ctx) noexcept { truth_hook_ = h; truth_ctx_ = ctx; }
+    TruthHook truth_hook_ = nullptr;
+    void* truth_ctx_ = nullptr;
     bool values_equal(Value a, Value b) const;
     uint64_t hash_value(Value v) const;
     std::string to_string(Value v, bool repr_mode = false) const;

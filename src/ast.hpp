@@ -221,6 +221,12 @@ struct AssignStmt {
     ExprPtr value;
 };
 
+struct AnnAssignStmt {
+    std::string name;
+    std::string annotation;
+    ExprPtr value; // may be null
+};
+
 struct AugAssignStmt {
     ExprPtr target;
     BinaryOp op;
@@ -355,6 +361,7 @@ struct FromImportStmt {
 using StmtNode = std::variant<
     ExprStmt,
     AssignStmt,
+    AnnAssignStmt,
     AugAssignStmt,
     IfStmt,
     WhileStmt,

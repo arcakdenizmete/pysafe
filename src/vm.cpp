@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 
 namespace pysafe {
 
@@ -35,8 +36,18 @@ int64_t clamp_slice_bound(int64_t idx, int64_t len, int64_t step) {
 } // namespace
 
 VM::VM() {
+    heap_.set_truth_hook([](void* ctx, Value v, bool& result) -> bool {
+        VM& vm = *static_cast<VM*>(ctx);
+        ObjRef klass = vm.heap_.get<InstanceObj>(v).klass;
+        bool found = false;
+        Value m = vm.find_class_member(klass, "__bool__", found);
+        if (found) { result = vm.heap_.is_truthy(vm.call_value_sync(m, {v})); return true; }
+        m = vm.find_class_member(klass, "__len__", found);
+        if (found) { Value r = vm.call_value_sync(m, {v}); result = r.is_int() ? r.as_int() != 0 : true; return true; }
+        return false;
+    }, this);
     stack_.reserve(65536);
-    frames_.reserve(128);
+    frames_.reserve(MAX_FRAMES + 16);
     global_values_.reserve(256);
     global_present_.reserve(256);
     init_search_paths();
@@ -132,6 +143,12 @@ std::vector<Value> VM::to_vector(Value iterable) {
         for (const auto& e : s.entries) if (e.occupied) out.push_back(e.key);
         return out;
     }
+    if (heap_.is<IteratorObj>(iterable)) {
+        auto& it = heap_.get<IteratorObj>(iterable);
+        auto all = to_vector(it.iterable);
+        while (it.index < all.size()) out.push_back(all[it.index++]);
+        return out;
+    }
     if (heap_.is<GeneratorObj>(iterable)) {
         bool yielded = false;
         while (true) {
@@ -146,7 +163,7 @@ std::vector<Value> VM::to_vector(Value iterable) {
         Value it_m = find_class_member(heap_.get<InstanceObj>(iterable).klass, "__iter__", has_iter);
         if (has_iter) {
             Value it_obj = call_value_sync(it_m, {iterable});
-            if (heap_.is<GeneratorObj>(it_obj)) return to_vector(it_obj);
+            if (!heap_.is<InstanceObj>(it_obj)) return to_vector(it_obj);
             bool has_next = false;
             Value nx_m = find_class_member(heap_.get<InstanceObj>(it_obj).klass, "__next__", has_next);
             if (has_next) {
@@ -599,29 +616,86 @@ void VM::register_builtins() {
         return vm.heap().alloc<TupleObj>(TupleObj{{Value::from_float(q), Value::from_float(x - q * y)}});
     });
 
-    add_fn("type", [](VM& vm, const auto& a) {
-        return vm.heap().make_string("<class '" + vm.heap().type_name(a.at(0)) + "'>");
+    add_fn("type", [](VM& vm, const auto& a) { return vm.type_of(a.at(0)); });
+
+    add_fn("frozenset", [](VM& vm, const std::vector<Value>& args) -> Value {
+        Value s = vm.heap().alloc<SetObj>();
+        if (!args.empty()) {
+            for (Value item : vm.to_vector(args[0])) vm.heap().set_add(vm.heap().get<SetObj>(s), item);
+        }
+        return s;
+    });
+
+    add_fn("issubclass", [](VM& vm, const auto& a) {
+        Value sub = a.at(0), cls = a.at(1);
+        auto one = [&](Value c) -> bool {
+            if (vm.heap().is<ClassObj>(sub) && vm.heap().is<ClassObj>(c)) {
+                if (vm.is_subclass(sub.as_obj(), c.as_obj())) return true;
+            }
+            if (vm.heap().is<BuiltinObj>(sub) && vm.heap().is<BuiltinObj>(c)) {
+                const auto& sn = vm.heap().get<BuiltinObj>(sub).name;
+                const auto& cn = vm.heap().get<BuiltinObj>(c).name;
+                if (sn == cn || cn == "object" || (cn == "int" && sn == "bool")) return true;
+            }
+            if (vm.heap().is<ClassObj>(sub) && vm.heap().is<BuiltinObj>(c)) {
+                if (vm.heap().get<BuiltinObj>(c).name == "object") return true;
+            }
+            if (vm.heap().is<ClassObj>(c)) {
+                bool found = false;
+                Value sc = vm.find_class_member(c.as_obj(), "__subclasscheck__", found);
+                if (found) {
+                    Value res = vm.call_value_sync(sc, {c, sub});
+                    return vm.heap().is_truthy(res);
+                }
+                Value sh = vm.find_class_member(c.as_obj(), "__subclasshook__", found);
+                if (found) {
+                    Value res = vm.call_value_sync(sh, {sub});
+                    if (res.is_bool()) return res.as_bool();
+                }
+            }
+            return false;
+        };
+        if (vm.heap().is<TupleObj>(cls)) {
+            for (Value c : vm.heap().get<TupleObj>(cls).items) if (one(c)) return Value::from_bool(true);
+            return Value::from_bool(false);
+        }
+        if (!vm.heap().is<ClassObj>(sub) && !vm.heap().is<BuiltinObj>(sub))
+            throw PyError("TypeError", "issubclass() arg 1 must be a class");
+        return Value::from_bool(one(cls));
     });
 
     add_fn("isinstance", [](VM& vm, const auto& a) {
         Value obj = a.at(0), cls = a.at(1);
         auto check_one = [&](Value c) -> bool {
             if (vm.heap().is<InstanceObj>(obj) && vm.heap().is<ClassObj>(c)) {
-                std::vector<ObjRef> work = {vm.heap().get<InstanceObj>(obj).klass};
-                ObjRef target = c.as_obj();
-                while (!work.empty()) {
-                    ObjRef cur = work.back(); work.pop_back();
-                    if (cur == target) return true;
-                    for (ObjRef b : vm.heap().get<ClassObj>(cur).bases) work.push_back(b);
-                }
-                return false;
+                if (vm.is_subclass(vm.heap().get<InstanceObj>(obj).klass, c.as_obj())) return true;
             }
             if (vm.heap().is<BuiltinObj>(c)) {
                 const auto& cname = vm.heap().get<BuiltinObj>(c).name;
                 std::string tname = vm.heap().type_name(obj);
                 if (cname == tname) return true;
                 if (cname == "int" && tname == "bool") return true;
+                if (cname == "frozenset" && tname == "set") return true;
+                if (cname == "object") return true;
                 return false;
+            }
+            if (vm.heap().is<ClassObj>(c)) {
+                bool found = false;
+                Value ic = vm.find_class_member(c.as_obj(), "__instancecheck__", found);
+                if (found) {
+                    Value res = vm.call_value_sync(ic, {c, obj});
+                    return vm.heap().is_truthy(res);
+                }
+                Value sc = vm.find_class_member(c.as_obj(), "__subclasscheck__", found);
+                if (found) {
+                    Value res = vm.call_value_sync(sc, {c, vm.type_of(obj)});
+                    return vm.heap().is_truthy(res);
+                }
+                Value sh = vm.find_class_member(c.as_obj(), "__subclasshook__", found);
+                if (found) {
+                    Value res = vm.call_value_sync(sh, {vm.type_of(obj)});
+                    if (res.is_bool()) return res.as_bool();
+                }
             }
             return false;
         };
@@ -634,9 +708,17 @@ void VM::register_builtins() {
 
     add_fn("callable", [](VM& vm, const auto& a) {
         Value v = a.at(0);
-        return Value::from_bool(vm.heap().is<FunctionObj>(v) || vm.heap().is<BuiltinObj>(v) ||
-                                vm.heap().is<ClassObj>(v) || vm.heap().is<BoundMethodObj>(v) ||
-                                vm.heap().is<FFIFuncObj>(v));
+        if (vm.heap().is<FunctionObj>(v) || vm.heap().is<BuiltinObj>(v) ||
+            vm.heap().is<ClassObj>(v) || vm.heap().is<BoundMethodObj>(v) ||
+            vm.heap().is<FFIFuncObj>(v)) {
+            return Value::from_bool(true);
+        }
+        if (vm.heap().is<InstanceObj>(v)) {
+            bool found = false;
+            vm.find_class_member(vm.heap().get<InstanceObj>(v).klass, "__call__", found);
+            return Value::from_bool(found);
+        }
+        return Value::from_bool(false);
     });
 
     add_fn("getattr", [](VM& vm, const auto& a) {
@@ -654,8 +736,9 @@ void VM::register_builtins() {
     });
 
     add_fn("hasattr", [](VM& vm, const auto& a) {
-        try { vm.op_get_attr(a.at(0), vm.heap().get<StringObj>(a.at(1)).data); return Value::from_bool(true); }
-        catch (...) { return Value::from_bool(false); }
+        const std::string& an = vm.heap().get<StringObj>(a.at(1)).data;
+        try { vm.op_get_attr(a.at(0), an); return Value::from_bool(true); }
+        catch (...) { return Value::from_bool(vm.has_dunder_slot(a.at(0), an)); }
     });
 
     add_fn("staticmethod", [](VM& vm, const auto& a) { return vm.heap().alloc<StaticMethodObj>(StaticMethodObj{a.at(0)}); });
@@ -668,12 +751,17 @@ void VM::register_builtins() {
         if (a.size() >= 2 && vm.heap().is<ClassObj>(a[0])) {
             return vm.heap().alloc<SuperObj>(SuperObj{a[0].as_obj(), a[1]});
         }
-        // 0-arg super(): find `self` in current frame slot 0
+        // 0-arg super(): find `self` or `cls` in current frame slot 0
         if (!vm.frames_.empty()) {
             const auto& f = vm.frames_.back();
-            if (f.base_slot < vm.stack_.size() && vm.heap().is<InstanceObj>(vm.stack_[f.base_slot])) {
-                Value self = vm.stack_[f.base_slot];
-                return vm.heap().alloc<SuperObj>(SuperObj{vm.heap().get<InstanceObj>(self).klass, self});
+            if (f.base_slot < vm.stack_.size()) {
+                Value first = vm.stack_[f.base_slot];
+                if (vm.heap().is<InstanceObj>(first)) {
+                    return vm.heap().alloc<SuperObj>(SuperObj{vm.heap().get<InstanceObj>(first).klass, first});
+                }
+                if (vm.heap().is<ClassObj>(first)) {
+                    return vm.heap().alloc<SuperObj>(SuperObj{first.as_obj(), first});
+                }
             }
         }
         throw PyError("RuntimeError", "super(): no arguments");
@@ -839,8 +927,24 @@ void VM::register_builtins() {
 
     for (const char* exc_name : {"BaseException", "Exception", "ValueError", "TypeError", "RuntimeError",
                                  "ZeroDivisionError", "KeyError", "IndexError", "AttributeError",
-                                 "AssertionError", "NameError", "StopIteration", "ImportError",
-                                 "ModuleNotFoundError", "NotImplementedError", "FileNotFoundError", "OSError"}) {
+                                 "AssertionError", "NameError", "StopIteration", "StopAsyncIteration",
+                                 "ImportError", "ModuleNotFoundError", "NotImplementedError",
+                                 "FileNotFoundError", "FileExistsError", "PermissionError",
+                                 "IsADirectoryError", "NotADirectoryError", "TimeoutError",
+                                 "OSError", "IOError", "EnvironmentError", "EOFError",
+                                 "ArithmeticError", "LookupError", "OverflowError", "FloatingPointError",
+                                 "MemoryError", "RecursionError", "SystemError", "SystemExit",
+                                 "KeyboardInterrupt", "GeneratorExit", "SyntaxError",
+                                 "IndentationError", "TabError", "UnboundLocalError",
+                                 "UnicodeError", "UnicodeDecodeError", "UnicodeEncodeError",
+                                 "ConnectionError", "BrokenPipeError", "BufferError",
+                                 "BlockingIOError", "ChildProcessError", "ProcessLookupError",
+                                 "InterruptedError", "ReferenceError",
+                                 "Warning", "UserWarning", "DeprecationWarning", "FutureWarning",
+                                 "RuntimeWarning", "ImportWarning", "ResourceWarning",
+                                 "SyntaxWarning", "PendingDeprecationWarning", "BytesWarning",
+                                 "UnicodeWarning", "EncodingWarning",
+                                 "ExceptionGroup", "BaseExceptionGroup"}) {
         std::string ename = exc_name;
         add_fn(ename, [ename](VM& vm, const auto& a) {
             std::string msg = a.empty() ? "" : vm.to_string_dunder(a[0], false);
@@ -866,13 +970,39 @@ Value VM::find_class_member(ObjRef cls_ref, const std::string& name, bool& found
     return Value::none();
 }
 
+Value VM::call_unary_dunder(Value a, const char* dunder) {
+    bool found = false;
+    Value m = find_class_member(heap_.get<InstanceObj>(a).klass, dunder, found);
+    if (!found) throw PyError("TypeError", std::string("bad operand type for unary op: '") + heap_.type_name(a) + "'");
+    return call_value_sync(m, {a});
+}
+
 bool VM::try_dunder_binop(Value a, Value b, const char* dunder, Value& out) {
     if (heap_.is<InstanceObj>(a)) {
         bool found = false;
         Value m = find_class_member(heap_.get<InstanceObj>(a).klass, dunder, found);
         if (found) {
             out = call_value_sync(m, {a, b});
-            return true;
+            if (!(heap_.is<EllipsisObj>(out) && false)) return true;
+        }
+    }
+    if (heap_.is<InstanceObj>(b)) {
+        // Reflected operand: __add__ -> __radd__, __lt__ -> __gt__, __eq__ -> __eq__ ...
+        static const std::pair<const char*, const char*> kReflect[] = {
+            {"__add__", "__radd__"}, {"__sub__", "__rsub__"}, {"__mul__", "__rmul__"}, {"__truediv__", "__rtruediv__"},
+            {"__floordiv__", "__rfloordiv__"}, {"__mod__", "__rmod__"}, {"__pow__", "__rpow__"}, {"__matmul__", "__rmatmul__"},
+            {"__and__", "__rand__"}, {"__or__", "__ror__"}, {"__xor__", "__rxor__"}, {"__lshift__", "__rlshift__"},
+            {"__rshift__", "__rrshift__"}, {"__eq__", "__eq__"}, {"__lt__", "__gt__"}, {"__gt__", "__lt__"},
+            {"__le__", "__ge__"}, {"__ge__", "__le__"}};
+        for (const auto& [fwd, rev] : kReflect) {
+            if (std::string_view(fwd) != dunder) continue;
+            bool found = false;
+            Value m = find_class_member(heap_.get<InstanceObj>(b).klass, rev, found);
+            if (found) {
+                out = call_value_sync(m, {b, a});
+                return true;
+            }
+            break;
         }
     }
     return false;
@@ -1152,6 +1282,64 @@ Value VM::op_get_slice(Value obj, Value start_v, Value stop_v, Value step_v) {
     throw PyError("TypeError", "'" + heap_.type_name(obj) + "' object is not subscriptable");
 }
 
+bool VM::is_subclass(ObjRef sub, ObjRef target) {
+    std::vector<ObjRef> work = {sub};
+    std::vector<ObjRef> seen;
+    while (!work.empty()) {
+        ObjRef cur = work.back(); work.pop_back();
+        if (cur == target) return true;
+        if (std::find(seen.begin(), seen.end(), cur) != seen.end()) continue;
+        seen.push_back(cur);
+        for (ObjRef b : heap_.get<ClassObj>(cur).bases) work.push_back(b);
+        // Virtual subclasses registered through ABC.register()
+        const auto& tgt = heap_.get<ClassObj>(target);
+        auto rit = tgt.class_attrs.find("_abc_registry");
+        if (rit != tgt.class_attrs.end() && heap_.is<ListObj>(rit->second)) {
+            for (Value r : heap_.get<ListObj>(rit->second).items) {
+                if (heap_.is<ClassObj>(r) && r.as_obj() == cur) return true;
+            }
+        }
+    }
+    return false;
+}
+
+Value VM::type_of(Value v) {
+    if (heap_.is<InstanceObj>(v)) return Value::from_obj(heap_.get<InstanceObj>(v).klass);
+    if (heap_.is<ClassObj>(v)) {
+        if (has_global("type")) return get_global("type");
+    }
+    std::string tn = heap_.type_name(v);
+    if (tn == "NoneType") tn = "NoneType";
+    if (has_global(tn)) {
+        Value g = get_global(tn);
+        if (heap_.is<BuiltinObj>(g) || heap_.is<ClassObj>(g)) return g;
+    }
+    // No first-class object for this type: synthesize a class object carrying the type name.
+    ClassObj c;
+    c.name = tn;
+    return heap_.alloc<ClassObj>(std::move(c));
+}
+
+bool VM::has_dunder_slot(Value obj, const std::string& name) {
+    if (name.size() < 5 || name.substr(0, 2) != "__") return false;
+    const std::string tn = heap_.type_name(obj);
+    auto in = [&](std::initializer_list<const char*> l) { for (const char* t : l) if (tn == t) return true; return false; };
+    const bool seq = in({"list", "tuple", "str", "bytes", "range"});
+    const bool coll = seq || in({"dict", "set"});
+    if (name == "__getitem__" || name == "__reversed__") return seq || (name == "__getitem__" && tn == "dict");
+    if (name == "__setitem__" || name == "__delitem__") return tn == "list" || tn == "dict";
+    if (name == "__len__" || name == "__contains__" || name == "__iter__") return coll;
+    if (name == "__hash__") return !in({"list", "dict", "set"});
+    if (name == "__add__" || name == "__mul__") return seq || in({"int", "float", "bool", "complex"});
+    if (name == "__eq__" || name == "__ne__" || name == "__repr__" || name == "__str__" || name == "__class__") return true;
+    if (name == "__lt__" || name == "__le__" || name == "__gt__" || name == "__ge__") return seq || in({"int", "float", "bool", "set"});
+    if (name == "__sub__" || name == "__truediv__" || name == "__floordiv__" || name == "__mod__" || name == "__pow__" ||
+        name == "__neg__" || name == "__abs__" || name == "__index__" || name == "__int__" || name == "__float__")
+        return in({"int", "float", "bool"});
+    if (name == "__call__") return in({"function", "builtin_function_or_method", "method", "type"});
+    return false;
+}
+
 Value VM::op_get_attr(Value obj, const std::string& name) {
     if (heap_.is<FFILibObj>(obj) || heap_.is<FFIFuncObj>(obj) || heap_.is<CDataObj>(obj)) {
         return ffi_get_attr(*this, obj, name);
@@ -1167,12 +1355,56 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
                 return m;
             }
         }
+        if (name == "__new__") {
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"object.__new__", [](VM& vm, const auto& a) {
+                Value cls = a.at(0);
+                if (vm.heap().is<ClassObj>(cls)) return vm.heap().alloc<InstanceObj>(InstanceObj{cls.as_obj(), {}});
+                return Value::none();
+            }, nullptr});
+        }
         throw PyError("AttributeError", "'super' object has no attribute '" + name + "'");
+    }
+    if (heap_.is<PropertyObj>(obj)) {
+        if (name == "setter" || name == "getter" || name == "deleter") {
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"property." + name, [obj, name](VM& vm, const auto& a) {
+                PropertyObj p = vm.heap().get<PropertyObj>(obj);
+                if (name == "setter") p.fset = a.at(0);
+                else if (name == "getter") p.fget = a.at(0);
+                return vm.heap().alloc<PropertyObj>(std::move(p));
+            }, nullptr});
+        }
+        if (name == "fget") return heap_.get<PropertyObj>(obj).fget;
+        if (name == "fset") return heap_.get<PropertyObj>(obj).fset;
+    }
+    if (heap_.is<BuiltinObj>(obj)) {
+        const std::string& bn = heap_.get<BuiltinObj>(obj).name;
+        if (name == "__name__" || name == "__qualname__") {
+            auto dot = bn.rfind('.');
+            return heap_.make_string(dot == std::string::npos ? bn : bn.substr(dot + 1));
+        }
+        if (bn == "object" && name == "__new__") {
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"object.__new__", [](VM& vm, const auto& a) {
+                Value cls = a.at(0);
+                if (vm.heap().is<ClassObj>(cls)) return vm.heap().alloc<InstanceObj>(InstanceObj{cls.as_obj(), {}});
+                return Value::none();
+            }, nullptr});
+        }
+    }
+    if (heap_.is<FunctionObj>(obj) && (name == "__name__" || name == "__qualname__")) {
+        const std::string& fnm = heap_.get<FunctionObj>(obj).name;
+        auto dot = fnm.rfind('.');
+        return heap_.make_string(name == "__name__" && dot != std::string::npos ? fnm.substr(dot + 1) : fnm);
     }
     if (heap_.is<InstanceObj>(obj)) {
         const auto& inst = heap_.get<InstanceObj>(obj);
         auto it = inst.fields.find(name);
         if (it != inst.fields.end()) return it->second;
+        if (name == "__class__") return Value::from_obj(inst.klass);
+        if (name == "__dict__") {
+            Value d = heap_.alloc<DictObj>();
+            for (const auto& [k, v] : heap_.get<InstanceObj>(obj).fields) heap_.dict_set(heap_.get<DictObj>(d), heap_.make_string(k), v);
+            return d;
+        }
         bool found = false;
         Value member = find_class_member(inst.klass, name, found);
         if (found) {
@@ -1189,7 +1421,44 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
         throw PyError("AttributeError", "'" + heap_.type_name(obj) + "' object has no attribute '" + name + "'");
     }
     if (heap_.is<ClassObj>(obj)) {
-        if (name == "__name__") return heap_.make_string(heap_.get<ClassObj>(obj).name);
+        if (name == "__name__" || name == "__qualname__") return heap_.make_string(heap_.get<ClassObj>(obj).name);
+        if (name == "__module__") return heap_.make_string("__main__");
+        if (name == "__doc__") return Value::none();
+        if (name == "__bases__" || name == "__mro__") {
+            std::vector<Value> items;
+            if (name == "__mro__") {
+                std::vector<ObjRef> order;
+                std::vector<ObjRef> work = {obj.as_obj()};
+                while (!work.empty()) {
+                    ObjRef cur = work.front(); work.erase(work.begin());
+                    if (std::find(order.begin(), order.end(), cur) != order.end()) continue;
+                    order.push_back(cur);
+                    for (ObjRef b : heap_.get<ClassObj>(cur).bases) work.push_back(b);
+                }
+                for (ObjRef o : order) items.push_back(Value::from_obj(o));
+            } else {
+                for (ObjRef b : heap_.get<ClassObj>(obj).bases) items.push_back(Value::from_obj(b));
+            }
+            return heap_.alloc<TupleObj>(TupleObj{std::move(items)});
+        }
+        if (name == "__dict__") {
+            Value d = heap_.alloc<DictObj>();
+            const auto& co = heap_.get<ClassObj>(obj);
+            std::vector<std::pair<std::string, Value>> kv(co.class_attrs.begin(), co.class_attrs.end());
+            kv.insert(kv.end(), co.methods.begin(), co.methods.end());
+            for (const auto& [k, v] : kv) heap_.dict_set(heap_.get<DictObj>(d), heap_.make_string(k), v);
+            return d;
+        }
+        if (name == "register") {
+            ObjRef self = obj.as_obj();
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"register", [self](VM& vm, const auto& a) {
+                auto& attrs = vm.heap().get<ClassObj>(self).class_attrs;
+                auto rit = attrs.find("_abc_registry");
+                if (rit == attrs.end()) rit = attrs.emplace("_abc_registry", vm.heap().alloc<ListObj>()).first;
+                vm.heap().get<ListObj>(rit->second).items.push_back(a.at(0));
+                return a.at(0);
+            }, nullptr});
+        }
         bool found = false;
         Value member = find_class_member(obj.as_obj(), name, found);
         if (found) {
@@ -1198,6 +1467,20 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
                 return heap_.alloc<BoundMethodObj>(BoundMethodObj{obj, heap_.get<ClassMethodObj>(member).fn});
             }
             return member;
+        }
+        if (name == "__new__") {
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"object.__new__", [](VM& vm, const auto& a) {
+                Value cls = a.at(0);
+                if (vm.heap().is<ClassObj>(cls)) return vm.heap().alloc<InstanceObj>(InstanceObj{cls.as_obj(), {}});
+                return Value::none();
+            }, nullptr});
+        }
+        if (name == "__new__") {
+            return heap_.alloc<BuiltinObj>(BuiltinObj{"object.__new__", [](VM& vm, const auto& a) {
+                Value cls = a.at(0);
+                if (vm.heap().is<ClassObj>(cls)) return vm.heap().alloc<InstanceObj>(InstanceObj{cls.as_obj(), {}});
+                return Value::none();
+            }, nullptr});
         }
         throw PyError("AttributeError", "class has no attribute '" + name + "'");
     }
@@ -1311,7 +1594,7 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
         if (name == "strip") return make_m([obj](VM& vm, const auto& a) {
             const auto& s = vm.heap().get<StringObj>(obj).data;
             size_t b = 0, e = s.size();
-            if (a.empty()) {
+            if (a.empty() || a[0].is_none()) {
                 while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
                 while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
             } else {
@@ -1321,29 +1604,64 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
             }
             return vm.heap().make_string(s.substr(b, e - b));
         });
+        if (name == "lstrip") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            size_t b = 0, e = s.size();
+            if (a.empty() || a[0].is_none()) {
+                while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+            } else {
+                const auto& chs = vm.heap().get<StringObj>(a[0]).data;
+                while (b < e && chs.find(s[b]) != std::string::npos) ++b;
+            }
+            return vm.heap().make_string(s.substr(b));
+        });
+        if (name == "rstrip") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            size_t e = s.size();
+            if (a.empty() || a[0].is_none()) {
+                while (e > 0 && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+            } else {
+                const auto& chs = vm.heap().get<StringObj>(a[0]).data;
+                while (e > 0 && chs.find(s[e - 1]) != std::string::npos) --e;
+            }
+            return vm.heap().make_string(s.substr(0, e));
+        });
         if (name == "encode") return make_m([obj](VM& vm, const auto&) {
             return vm.heap().make_bytes(vm.heap().get<StringObj>(obj).data);
         });
         if (name == "split") return make_m([obj](VM& vm, const auto& a) {
             const std::string& s = vm.heap().get<StringObj>(obj).data;
+            int64_t maxsplit = (a.size() >= 2 && a[1].is_int()) ? a[1].as_int() : -1;
             std::vector<Value> parts;
             if (a.empty() || a[0].is_none()) {
                 size_t i = 0;
+                int64_t splits = 0;
                 while (i < s.size()) {
                     while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
                     if (i >= s.size()) break;
+                    if (maxsplit >= 0 && splits >= maxsplit) {
+                        parts.push_back(vm.heap().make_string(s.substr(i)));
+                        break;
+                    }
                     size_t start = i;
                     while (i < s.size() && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
                     parts.push_back(vm.heap().make_string(s.substr(start, i - start)));
+                    ++splits;
                 }
             } else {
                 const std::string& sep = vm.heap().get<StringObj>(a[0]).data;
                 size_t start = 0;
+                int64_t splits = 0;
                 while (true) {
+                    if (maxsplit >= 0 && splits >= maxsplit) {
+                        parts.push_back(vm.heap().make_string(s.substr(start)));
+                        break;
+                    }
                     size_t pos = s.find(sep, start);
                     if (pos == std::string::npos) { parts.push_back(vm.heap().make_string(s.substr(start))); break; }
                     parts.push_back(vm.heap().make_string(s.substr(start, pos - start)));
                     start = pos + sep.size();
+                    ++splits;
                 }
             }
             return vm.heap().alloc<ListObj>(ListObj{std::move(parts)});
@@ -1397,12 +1715,123 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
             for (unsigned char c : s) if (!std::isdigit(c)) return Value::from_bool(false);
             return Value::from_bool(true);
         });
+        if (name == "isalpha") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            if (s.empty()) return Value::from_bool(false);
+            for (unsigned char c : s) if (!std::isalpha(c)) return Value::from_bool(false);
+            return Value::from_bool(true);
+        });
+        if (name == "isalnum") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            if (s.empty()) return Value::from_bool(false);
+            for (unsigned char c : s) if (!std::isalnum(c)) return Value::from_bool(false);
+            return Value::from_bool(true);
+        });
+        if (name == "isspace") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            if (s.empty()) return Value::from_bool(false);
+            for (unsigned char c : s) if (!std::isspace(c)) return Value::from_bool(false);
+            return Value::from_bool(true);
+        });
+        if (name == "isupper") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            bool has_cased = false;
+            for (unsigned char c : s) {
+                if (std::islower(c)) return Value::from_bool(false);
+                if (std::isupper(c)) has_cased = true;
+            }
+            return Value::from_bool(has_cased);
+        });
+        if (name == "islower") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            bool has_cased = false;
+            for (unsigned char c : s) {
+                if (std::isupper(c)) return Value::from_bool(false);
+                if (std::islower(c)) has_cased = true;
+            }
+            return Value::from_bool(has_cased);
+        });
+        if (name == "rfind") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            const auto& p = vm.heap().get<StringObj>(a.at(0)).data;
+            size_t pos = s.rfind(p);
+            return Value::from_int(pos == std::string::npos ? -1 : static_cast<int64_t>(pos));
+        });
+        if (name == "count") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            const auto& sub = vm.heap().get<StringObj>(a.at(0)).data;
+            if (sub.empty()) return Value::from_int(static_cast<int64_t>(s.size() + 1));
+            int64_t cnt = 0; size_t pos = 0;
+            while ((pos = s.find(sub, pos)) != std::string::npos) { ++cnt; pos += sub.size(); }
+            return Value::from_int(cnt);
+        });
+        if (name == "removeprefix") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            const auto& p = vm.heap().get<StringObj>(a.at(0)).data;
+            if (s.size() >= p.size() && s.compare(0, p.size(), p) == 0) return vm.heap().make_string(s.substr(p.size()));
+            return obj;
+        });
+        if (name == "removesuffix") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            const auto& p = vm.heap().get<StringObj>(a.at(0)).data;
+            if (!p.empty() && s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0)
+                return vm.heap().make_string(s.substr(0, s.size() - p.size()));
+            return obj;
+        });
+        if (name == "splitlines") return make_m([obj](VM& vm, const auto&) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            std::vector<Value> lines;
+            size_t start = 0;
+            for (size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == '\n' || s[i] == '\r') {
+                    lines.push_back(vm.heap().make_string(s.substr(start, i - start)));
+                    if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ++i;
+                    start = i + 1;
+                }
+            }
+            if (start < s.size()) lines.push_back(vm.heap().make_string(s.substr(start)));
+            return vm.heap().alloc<ListObj>(ListObj{std::move(lines)});
+        });
+        if (name == "partition") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            const auto& sep = vm.heap().get<StringObj>(a.at(0)).data;
+            size_t pos = s.find(sep);
+            if (pos == std::string::npos) {
+                return vm.heap().alloc<TupleObj>(TupleObj{{obj, vm.heap().make_string(""), vm.heap().make_string("")}});
+            }
+            return vm.heap().alloc<TupleObj>(TupleObj{{
+                vm.heap().make_string(s.substr(0, pos)),
+                vm.heap().make_string(sep),
+                vm.heap().make_string(s.substr(pos + sep.size()))
+            }});
+        });
+        if (name == "zfill") return make_m([obj](VM& vm, const auto& a) {
+            const auto& s = vm.heap().get<StringObj>(obj).data;
+            int64_t w = a.at(0).as_int();
+            if (w <= static_cast<int64_t>(s.size())) return obj;
+            size_t pad = static_cast<size_t>(w) - s.size();
+            if (!s.empty() && (s[0] == '+' || s[0] == '-')) {
+                return vm.heap().make_string(std::string(1, s[0]) + std::string(pad, '0') + s.substr(1));
+            }
+            return vm.heap().make_string(std::string(pad, '0') + s);
+        });
     }
     // Bytes methods
     if (heap_.is<BytesObj>(obj)) {
         auto make_m = [&](NativeFn f) { return heap_.alloc<BuiltinObj>(BuiltinObj{"bytes." + name, std::move(f), nullptr}); };
         if (name == "decode") return make_m([obj](VM& vm, const auto&) {
             return vm.heap().make_string(vm.heap().get<BytesObj>(obj).data);
+        });
+        if (name == "hex") return make_m([obj](VM& vm, const auto&) {
+            static constexpr char kHex[] = "0123456789abcdef";
+            const auto& b = vm.heap().get<BytesObj>(obj).data;
+            std::string out;
+            out.reserve(b.size() * 2);
+            for (unsigned char c : b) {
+                out.push_back(kHex[(c >> 4) & 0xF]);
+                out.push_back(kHex[c & 0xF]);
+            }
+            return vm.heap().make_string(std::move(out));
         });
     }
     // Dict methods
@@ -1474,7 +1903,19 @@ void VM::op_set_attr(Value obj, const std::string& name, Value val) {
         heap_.get<InstanceObj>(obj).fields[name] = val;
         return;
     }
-    if (heap_.is<ClassObj>(obj)) { heap_.get<ClassObj>(obj).class_attrs[name] = val; return; }
+    if (heap_.is<ClassObj>(obj)) {
+        if (name == "__name__" && heap_.is<StringObj>(val)) {
+            heap_.get<ClassObj>(obj).name = heap_.get<StringObj>(val).data;
+        }
+        heap_.get<ClassObj>(obj).class_attrs[name] = val;
+        return;
+    }
+    if (heap_.is<FunctionObj>(obj)) {
+        if (name == "__name__" && heap_.is<StringObj>(val)) {
+            heap_.get<FunctionObj>(obj).name = heap_.get<StringObj>(val).data;
+        }
+        return;
+    }
     if (heap_.is<ModuleObj>(obj)) { heap_.get<ModuleObj>(obj).attrs[name] = val; return; }
     throw PyError("AttributeError", "'" + heap_.type_name(obj) + "' object attribute '" + name + "' is read-only");
 }
@@ -1565,7 +2006,24 @@ void VM::prepare_call(Value callee, const std::vector<Value>& args,
 
     if (heap_.is<ClassObj>(callee)) {
         ObjRef cls_ref = callee.as_obj();
-        Value inst = heap_.alloc<InstanceObj>(InstanceObj{cls_ref, {}});
+        bool has_new = false;
+        Value new_fn = find_class_member(cls_ref, "__new__", has_new);
+        Value inst = Value::none();
+        if (has_new) {
+            if (heap_.is<StaticMethodObj>(new_fn)) new_fn = heap_.get<StaticMethodObj>(new_fn).fn;
+            else if (heap_.is<ClassMethodObj>(new_fn)) new_fn = heap_.get<ClassMethodObj>(new_fn).fn;
+            std::vector<Value> new_args;
+            new_args.reserve(args.size() + 1);
+            new_args.push_back(callee);
+            new_args.insert(new_args.end(), args.begin(), args.end());
+            inst = call_value_sync(new_fn, new_args, kwargs);
+            if (!heap_.is<InstanceObj>(inst) || !is_subclass(heap_.get<InstanceObj>(inst).klass, cls_ref)) {
+                immediate_result = inst;
+                return;
+            }
+        } else {
+            inst = heap_.alloc<InstanceObj>(InstanceObj{cls_ref, {}});
+        }
         bool found = false;
         Value init_fn = find_class_member(cls_ref, "__init__", found);
         if (!found) { immediate_result = inst; return; }
@@ -1667,6 +2125,8 @@ bool VM::handle_exception(const PyError& err, size_t min_frame_depth) {
             frames_.pop_back();
         }
         stack_.resize(h.stack_depth);
+        active_exc_type_ = err.type_name;
+        active_exc_msg_ = err.what();
         stack_.push_back(heap_.make_string(err.what()));
         stack_.push_back(heap_.make_string(err.type_name));
         frames_.back().ip = h.handler_ip;
@@ -1943,6 +2403,7 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
             } DISPATCH();
             CASE(FLOORDIV): {
                 Value b = pop(), a = pop();
+                if (heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) { Value ovr; if (try_dunder_binop(a, b, "__floordiv__", ovr)) { push(ovr); DISPATCH(); } }
                 if (a.is_int() && b.is_int()) push(Value::from_int(py_floordiv(a.as_int(), b.as_int())));
                 else {
                     double bd = b.as_number_double();
@@ -1952,6 +2413,7 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
             } DISPATCH();
             CASE(MOD): {
                 Value b = pop(), a = pop();
+                if (heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) { Value ovr; if (try_dunder_binop(a, b, "__mod__", ovr)) { push(ovr); DISPATCH(); } }
                 if (a.is_int() && b.is_int()) push(Value::from_int(py_mod(a.as_int(), b.as_int())));
                 else if (a.is_number() && b.is_number()) {
                     double ad = a.as_number_double(), bd = b.as_number_double();
@@ -1991,6 +2453,7 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
             } DISPATCH();
             CASE(BIT_AND): {
                 Value b = pop(), a = pop();
+                if (heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) { Value ovr; if (try_dunder_binop(a, b, "__and__", ovr)) { push(ovr); DISPATCH(); } }
                 if (a.is_int() && b.is_int()) push(Value::from_int(a.as_int() & b.as_int()));
                 else if (heap_.is<SetObj>(a) && heap_.is<SetObj>(b)) {
                     Value r = heap_.alloc<SetObj>();
@@ -2002,6 +2465,7 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
             } DISPATCH();
             CASE(BIT_OR): {
                 Value b = pop(), a = pop();
+                if (heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) { Value ovr; if (try_dunder_binop(a, b, "__or__", ovr)) { push(ovr); DISPATCH(); } }
                 if (a.is_int() && b.is_int()) push(Value::from_int(a.as_int() | b.as_int()));
                 else if (heap_.is<SetObj>(a) && heap_.is<SetObj>(b)) {
                     Value r = heap_.alloc<SetObj>(heap_.get<SetObj>(a));
@@ -2016,6 +2480,7 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
             } DISPATCH();
             CASE(BIT_XOR): {
                 Value b = pop(), a = pop();
+                if (heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) { Value ovr; if (try_dunder_binop(a, b, "__xor__", ovr)) { push(ovr); DISPATCH(); } }
                 if (a.is_int() && b.is_int()) push(Value::from_int(a.as_int() ^ b.as_int()));
                 else if (heap_.is<SetObj>(a) && heap_.is<SetObj>(b)) {
                     Value r = heap_.alloc<SetObj>();
@@ -2024,10 +2489,11 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                     push(r);
                 } else throw PyError("TypeError", "unsupported operand type(s) for ^");
             } DISPATCH();
-            CASE(LSHIFT): { Value b = pop(), a = pop(); push(Value::from_int(b.as_int() >= 48 ? 0 : (a.as_int() << b.as_int()))); } DISPATCH();
-            CASE(RSHIFT): { Value b = pop(), a = pop(); push(Value::from_int(b.as_int() >= 48 ? (a.as_int() < 0 ? -1 : 0) : (a.as_int() >> b.as_int()))); } DISPATCH();
+            CASE(LSHIFT): { Value b = pop(), a = pop(); { Value ovr; if ((heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) && try_dunder_binop(a, b, "__lshift__", ovr)) { push(ovr); DISPATCH(); } } push(Value::from_int(b.as_int() >= 48 ? 0 : (a.as_int() << b.as_int()))); } DISPATCH();
+            CASE(RSHIFT): { Value b = pop(), a = pop(); { Value ovr; if ((heap_.is<InstanceObj>(a) || heap_.is<InstanceObj>(b)) && try_dunder_binop(a, b, "__rshift__", ovr)) { push(ovr); DISPATCH(); } } push(Value::from_int(b.as_int() >= 48 ? (a.as_int() < 0 ? -1 : 0) : (a.as_int() >> b.as_int()))); } DISPATCH();
             CASE(NEG): {
                 Value a = pop();
+                if (heap_.is<InstanceObj>(a)) { push(call_unary_dunder(a, "__neg__")); DISPATCH(); }
                 if (a.is_int()) push(Value::from_int(-a.as_int()));
                 else if (a.is_float()) push(Value::from_float(-a.as_float()));
                 else if (heap_.is<ComplexObj>(a)) {
@@ -2035,9 +2501,9 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                     push(heap_.alloc<ComplexObj>(ComplexObj{-c.real, -c.imag}));
                 } else push(Value::from_int(a.as_bool() ? -1 : 0));
             } DISPATCH();
-            CASE(POS): { Value a = pop(); push(a.is_bool() ? Value::from_int(a.as_bool() ? 1 : 0) : a); } DISPATCH();
+            CASE(POS): { Value a = pop(); if (heap_.is<InstanceObj>(a)) { push(call_unary_dunder(a, "__pos__")); DISPATCH(); } push(a.is_bool() ? Value::from_int(a.as_bool() ? 1 : 0) : a); } DISPATCH();
             CASE(NOT): { push(Value::from_bool(!heap_.is_truthy(pop()))); } DISPATCH();
-            CASE(BIT_NOT): { push(Value::from_int(~pop().as_int())); } DISPATCH();
+            CASE(BIT_NOT): { Value a = pop(); if (heap_.is<InstanceObj>(a)) { push(call_unary_dunder(a, "__invert__")); DISPATCH(); } push(Value::from_int(~a.as_int())); } DISPATCH();
 
             CASE(CMP_EQ): {
                 Value b = pop(), a = pop(), dr;
@@ -2380,8 +2846,8 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                     frame->ip = ip;
                     bool pushed = false; Value res = Value::none();
                     prepare_call(callee, args, {}, pushed, res);
-                    if (pushed) sync_frame();
-                    else { push(res); if (heap_.should_gc()) collect_garbage(); }
+                    sync_frame();
+                    if (!pushed) { push(res); if (heap_.should_gc()) collect_garbage(); }
                 }
             } DISPATCH();
             CASE(CALL_KW): {
@@ -2401,8 +2867,8 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                 frame->ip = ip;
                 bool pushed = false; Value res = Value::none();
                 prepare_call(callee, args, kwargs, pushed, res);
-                if (pushed) sync_frame();
-                else { push(res); if (heap_.should_gc()) collect_garbage(); }
+                sync_frame();
+                if (!pushed) { push(res); if (heap_.should_gc()) collect_garbage(); }
             } DISPATCH();
             CASE(CALL_EX): {
                 Value kw_dict = pop(), args_list = pop(), callee = pop();
@@ -2414,8 +2880,8 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                 frame->ip = ip;
                 bool pushed = false; Value res = Value::none();
                 prepare_call(callee, args, kwargs, pushed, res);
-                if (pushed) sync_frame();
-                else { push(res); if (heap_.should_gc()) collect_garbage(); }
+                sync_frame();
+                if (!pushed) { push(res); if (heap_.should_gc()) collect_garbage(); }
             } DISPATCH();
             CASE(RETURN): {
                 Value ret = pop();
@@ -2426,6 +2892,9 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                     gen.return_value = ret;
                 }
                 size_t pop_to = frame->base_slot;
+                while (!handlers_.empty() && handlers_.back().frame_depth >= frames_.size()) {
+                    handlers_.pop_back();
+                }
                 frames_.pop_back();
                 stack_.resize(pop_to);
                 if (frames_.size() <= target_frame_depth) return ret;
@@ -2439,28 +2908,63 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                 uint16_t acount = read_u16();
                 ClassObj cls;
                 cls.name = frame->chunk->names[name_idx];
-                size_t a_start = stack_.size() - static_cast<size_t>(acount) * 2;
-                for (size_t i = 0; i < acount; ++i) {
-                    cls.class_attrs[heap_.get<StringObj>(stack_[a_start + i * 2]).data] = stack_[a_start + i * 2 + 1];
+                if (mcount == 0xFFFF) {
+                    Value ns = pop();
+                    size_t bs = stack_.size() - base_count;
+                    for (size_t i = 0; i < base_count; ++i) {
+                        if (heap_.is<ClassObj>(stack_[bs + i])) cls.bases.push_back(stack_[bs + i].as_obj());
+                    }
+                    stack_.resize(bs);
+                    for (const auto& e : heap_.get<DictObj>(ns).entries) {
+                        if (!e.occupied || !heap_.is<StringObj>(e.key)) continue;
+                        const std::string& k = heap_.get<StringObj>(e.key).data;
+                        if (heap_.is<FunctionObj>(e.value) || heap_.is<StaticMethodObj>(e.value) ||
+                            heap_.is<ClassMethodObj>(e.value) || heap_.is<PropertyObj>(e.value)) cls.methods[k] = e.value;
+                        else cls.class_attrs[k] = e.value;
+                    }
+                    push(heap_.alloc<ClassObj>(std::move(cls)));
+                } else {
+                    size_t a_start = stack_.size() - static_cast<size_t>(acount) * 2;
+                    for (size_t i = 0; i < acount; ++i) {
+                        cls.class_attrs[heap_.get<StringObj>(stack_[a_start + i * 2]).data] = stack_[a_start + i * 2 + 1];
+                    }
+                    stack_.resize(a_start);
+                    size_t m_start = stack_.size() - static_cast<size_t>(mcount) * 2;
+                    for (size_t i = 0; i < mcount; ++i) {
+                        cls.methods[heap_.get<StringObj>(stack_[m_start + i * 2]).data] = stack_[m_start + i * 2 + 1];
+                    }
+                    stack_.resize(m_start);
+                    size_t b_start = stack_.size() - base_count;
+                    for (size_t i = 0; i < base_count; ++i) {
+                        if (heap_.is<ClassObj>(stack_[b_start + i])) cls.bases.push_back(stack_[b_start + i].as_obj());
+                    }
+                    stack_.resize(b_start);
+                    push(heap_.alloc<ClassObj>(std::move(cls)));
                 }
-                stack_.resize(a_start);
-                size_t m_start = stack_.size() - static_cast<size_t>(mcount) * 2;
-                for (size_t i = 0; i < mcount; ++i) {
-                    cls.methods[heap_.get<StringObj>(stack_[m_start + i * 2]).data] = stack_[m_start + i * 2 + 1];
-                }
-                stack_.resize(m_start);
-                size_t b_start = stack_.size() - base_count;
-                for (size_t i = 0; i < base_count; ++i) {
-                    if (heap_.is<ClassObj>(stack_[b_start + i])) cls.bases.push_back(stack_[b_start + i].as_obj());
-                }
-                stack_.resize(b_start);
-                push(heap_.alloc<ClassObj>(std::move(cls)));
             } DISPATCH();
 
             CASE(SETUP_TRY): { handlers_.push_back(TryHandler{frames_.size(), read_u16(), stack_.size()}); } DISPATCH();
             CASE(POP_TRY): { if (!handlers_.empty() && handlers_.back().frame_depth == frames_.size()) handlers_.pop_back(); } DISPATCH();
             CASE(RAISE): {
-                std::string s = to_string_dunder(pop(), false);
+                Value exc_val = pop();
+                if (exc_val.is_none()) {
+                    if (!active_exc_type_.empty()) {
+                        throw PyError(active_exc_type_, active_exc_msg_);
+                    }
+                    throw PyError("RuntimeError", "No active exception to reraise");
+                }
+                if (heap_.is<BuiltinObj>(exc_val)) {
+                    throw PyError(heap_.get<BuiltinObj>(exc_val).name, "");
+                }
+                if (heap_.is<ClassObj>(exc_val)) {
+                    throw PyError(heap_.get<ClassObj>(exc_val).name, "");
+                }
+                if (heap_.is<InstanceObj>(exc_val)) {
+                    std::string ename = heap_.get<ClassObj>(heap_.get<InstanceObj>(exc_val).klass).name;
+                    std::string msg = to_string_dunder(exc_val, false);
+                    throw PyError(ename, msg);
+                }
+                std::string s = to_string_dunder(exc_val, false);
                 auto colon = s.find(':');
                 if (colon != std::string::npos) throw PyError(s.substr(0, colon), s.substr(colon + 1));
                 throw PyError("RuntimeError", s);
@@ -2470,7 +2974,17 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
                 const std::string& actual = heap_.get<StringObj>(stack_.back()).data;
                 bool ok = (expected == actual || expected == "Exception" || expected == "BaseException" ||
                            (expected == "ImportError" && actual == "ModuleNotFoundError") ||
-                           (expected == "OSError" && actual == "FileNotFoundError"));
+                           (expected == "LookupError" && (actual == "KeyError" || actual == "IndexError")) ||
+                           (expected == "ArithmeticError" && (actual == "ZeroDivisionError" || actual == "OverflowError" || actual == "FloatingPointError")) ||
+                           (expected == "UnicodeError" && (actual == "UnicodeDecodeError" || actual == "UnicodeEncodeError")) ||
+                           (expected == "SyntaxError" && (actual == "IndentationError" || actual == "TabError")) ||
+                           (expected == "NameError" && actual == "UnboundLocalError") ||
+                           (expected == "RuntimeError" && (actual == "NotImplementedError" || actual == "RecursionError")) ||
+                           (expected == "Warning" && actual.size() >= 7 && actual.ends_with("Warning")) ||
+                           ((expected == "OSError" || expected == "IOError" || expected == "EnvironmentError") &&
+                            (actual == "FileNotFoundError" || actual == "FileExistsError" || actual == "PermissionError" ||
+                             actual == "IsADirectoryError" || actual == "NotADirectoryError" || actual == "TimeoutError" ||
+                             actual == "IOError" || actual == "OSError" || actual == "ConnectionError" || actual == "BrokenPipeError")));
                 push(Value::from_bool(ok));
             } DISPATCH();
             CASE(ASSERT): {
@@ -2523,6 +3037,9 @@ Value VM::run(size_t target_frame_depth, bool* yielded_out) {
 
             CASE(HALT): {
                 size_t pop_to = frame->base_slot;
+                while (!handlers_.empty() && handlers_.back().frame_depth >= frames_.size()) {
+                    handlers_.pop_back();
+                }
                 frames_.pop_back();
                 stack_.resize(pop_to);
                 return Value::none();

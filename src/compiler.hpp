@@ -33,9 +33,11 @@ private:
     struct Scope {
         std::shared_ptr<Chunk> chunk;
         bool is_function = false;
+        bool is_class_body = false; // class body compiled as a zero-arg function returning its namespace dict
         std::unordered_map<std::string, uint16_t> locals;
         std::unordered_set<std::string> globals;
         std::unordered_set<std::string> nonlocals;
+        std::unordered_set<std::string> bound_in_class; // names already bound in a class body
         std::unordered_set<std::string> cell_locals; // locals in THIS scope captured by an inner function
         std::unordered_map<std::string, uint16_t> free_vars; // name -> index in this function's cells[]
         std::vector<CaptureInfo> captures;
@@ -70,7 +72,8 @@ private:
     void emit_value_const(Value v, uint32_t line);
 
     void compile_function_and_push(const std::string& name, const std::vector<ParamDef>& params,
-                                   const std::vector<StmtPtr>& body, bool is_async, uint32_t line);
+                                   const std::vector<StmtPtr>& body, bool is_async, uint32_t line,
+                                   const std::vector<std::string>* class_ns_names = nullptr);
     void compile_comp_clauses(const std::vector<CompClause>& clauses, size_t idx,
                               uint16_t container_depth, const std::function<void(uint16_t)>& emit_body,
                               uint32_t line);

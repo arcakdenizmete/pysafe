@@ -10,6 +10,15 @@
 
 namespace pysafe {
 
+struct EmbeddedModule {
+    const char* name;
+    const char* source;
+    bool is_pkg;
+};
+// Pure-Python stdlib modules compiled into the binary (src/embedded_py.cpp).
+const EmbeddedModule* find_embedded_module(const std::string& name);
+
+
 class VM {
 public:
     VM();
@@ -44,6 +53,9 @@ public:
     void op_set_index(Value obj, Value idx, Value val);
     Value op_get_attr(Value obj, const std::string& name);
     void op_set_attr(Value obj, const std::string& name, Value val);
+    bool is_subclass(ObjRef sub, ObjRef target);
+    Value type_of(Value v);
+    bool has_dunder_slot(Value obj, const std::string& name);
 
 private:
     static constexpr size_t MAX_FRAMES = 1000;
@@ -76,6 +88,8 @@ private:
     std::unordered_map<std::string, Value> modules_;
     std::vector<std::string> search_paths_;
     std::string exe_path_;
+    std::string active_exc_type_;
+    std::string active_exc_msg_;
 
     uint32_t intern_global_id(const std::string& name);
     void register_builtins();
@@ -91,6 +105,7 @@ private:
 
     // Slow paths & dunders
     bool try_dunder_binop(Value a, Value b, const char* dunder, Value& out);
+    Value call_unary_dunder(Value a, const char* dunder);
     Value op_add_slow(Value a, Value b);
     Value op_sub_slow(Value a, Value b);
     Value op_mul_slow(Value a, Value b);

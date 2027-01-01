@@ -52,7 +52,7 @@ private:
     StmtPtr parse_from_import();
     StmtPtr parse_simple_stmt();
     std::vector<ParamDef> parse_params(TokenKind end_tok);
-    void skip_type_annotation();
+    std::string skip_type_annotation();
 
     // Expressions
     ExprPtr parse_expr();

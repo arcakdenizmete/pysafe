@@ -179,8 +179,46 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
     std::string found_file;
     bool is_pkg = false;
     std::error_code ec;
+    const EmbeddedModule* embedded = find_embedded_module(full_name);
+    if (embedded) {
+        found_file = "<frozen " + full_name + ">";
+        is_pkg = embedded->is_pkg;
+    }
 
-    for (const auto& root : search_paths_) {
+    // Helper to keep sys.modules in sync
+    auto sync_sys_modules = [&](const std::string& name, Value val, bool remove = false) {
+        auto sit = modules_.find("sys");
+        if (sit == modules_.end() || !heap_.is<ModuleObj>(sit->second)) return;
+        auto& sattrs = heap_.get<ModuleObj>(sit->second).attrs;
+        auto smit = sattrs.find("modules");
+        if (smit == sattrs.end() || !heap_.is<DictObj>(smit->second)) return;
+        auto& smdict = heap_.get<DictObj>(smit->second);
+        if (remove) heap_.dict_del(smdict, heap_.make_string(name));
+        else heap_.dict_set(smdict, heap_.make_string(name), val);
+    };
+
+    // Build effective search paths: dynamic sys.path entries + configured search_paths_
+    std::vector<std::string> effective_paths;
+    {
+        auto sit = modules_.find("sys");
+        if (sit != modules_.end() && heap_.is<ModuleObj>(sit->second)) {
+            auto& sattrs = heap_.get<ModuleObj>(sit->second).attrs;
+            auto spit = sattrs.find("path");
+            if (spit != sattrs.end() && heap_.is<ListObj>(spit->second)) {
+                for (Value pv : heap_.get<ListObj>(spit->second).items) {
+                    if (heap_.is<StringObj>(pv)) effective_paths.push_back(heap_.get<StringObj>(pv).data);
+                }
+            }
+        }
+        for (const auto& rp : search_paths_) {
+            if (std::find(effective_paths.begin(), effective_paths.end(), rp) == effective_paths.end()) {
+                effective_paths.push_back(rp);
+            }
+        }
+    }
+
+    for (const auto& root : effective_paths) {
+        if (embedded) break;
         fs::path pkg_init = fs::path(root) / rel_path / "__init__.py";
         if (fs::exists(pkg_init, ec) && fs::is_regular_file(pkg_init, ec)) {
             found_file = pkg_init.string();
@@ -199,7 +237,7 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
     if (found_file.empty()) {
         // Try loading native shared library (.so) directly via libffi / dlopen!
         std::string found_so;
-        for (const auto& root : search_paths_) {
+        for (const auto& root : effective_paths) {
             fs::path so1 = fs::path(root) / rel_path;
             so1 += ".so";
             if (fs::exists(so1, ec) && fs::is_regular_file(so1, ec)) { found_so = so1.string(); break; }
@@ -227,11 +265,13 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
             Value ext_mod;
             if (cpyext_try_load_module(*this, found_so, parts.back(), ext_mod)) {
                 modules_[full_name] = ext_mod;
+                sync_sys_modules(full_name, ext_mod);
                 return ext_mod;
             }
             // Otherwise fall back to plain C shared library via libffi!
             Value lib_val = ffi_load_library(*this, found_so);
             modules_[full_name] = lib_val;
+            sync_sys_modules(full_name, lib_val);
             return lib_val;
         }
 
@@ -271,13 +311,18 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
         parent_mod_val = import_module(parent_name, 0, "");
     }
 
-    std::ifstream ifs(found_file);
-    if (!ifs) {
-        throw PyError("ImportError", "cannot read module file: " + found_file);
+    std::string source;
+    if (embedded) {
+        source = embedded->source;
+    } else {
+        std::ifstream ifs(found_file);
+        if (!ifs) {
+            throw PyError("ImportError", "cannot read module file: " + found_file);
+        }
+        std::ostringstream buffer;
+        buffer << ifs.rdbuf();
+        source = buffer.str();
     }
-    std::ostringstream buffer;
-    buffer << ifs.rdbuf();
-    std::string source = buffer.str();
 
     // Create ModuleObj and register BEFORE executing (supports circular imports)
     ModuleObj mod;
@@ -288,12 +333,13 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
     std::string pkg_name = is_pkg ? full_name : (parts.size() > 1 ? full_name.substr(0, full_name.rfind('.')) : "");
     mod.attrs["__package__"] = heap_.make_string(pkg_name);
     if (is_pkg) {
-        std::string pkg_dir = fs::path(found_file).parent_path().string();
+        std::string pkg_dir = embedded ? std::string("<frozen>") : fs::path(found_file).parent_path().string();
         mod.attrs["__path__"] = heap_.alloc<ListObj>(ListObj{{heap_.make_string(pkg_dir)}});
     }
 
     Value mod_val = heap_.alloc<ModuleObj>(std::move(mod));
     modules_[full_name] = mod_val;
+    sync_sys_modules(full_name, mod_val);
 
     try {
         Lexer lex(std::move(source));
@@ -306,6 +352,7 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
         execute(chunk, mod_val.as_obj());
     } catch (...) {
         modules_.erase(full_name);
+        sync_sys_modules(full_name, Value::none(), true);
         throw;
     }
 

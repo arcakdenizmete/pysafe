@@ -326,10 +326,35 @@ void VM::register_stdlib_modules() {
     // 3. sys
     add_mod("sys", [&](ModuleObj& m) {
         m.attrs["version"] = heap_.make_string("3.14.0 (PySafeVM C++23)");
-        m.attrs["version_info"] = heap_.alloc<TupleObj>(TupleObj{{Value::from_int(3), Value::from_int(14), Value::from_int(0)}});
+        m.attrs["version_info"] = heap_.alloc<TupleObj>(TupleObj{{Value::from_int(3), Value::from_int(14), Value::from_int(0), heap_.make_string("final"), Value::from_int(0)}});
         m.attrs["platform"] = heap_.make_string("linux");
+        m.attrs["byteorder"] = heap_.make_string("little");
+        m.attrs["executable"] = heap_.make_string(exe_path_.empty() ? "pysafe" : exe_path_);
+        m.attrs["prefix"] = heap_.make_string("/usr");
+        m.attrs["base_prefix"] = heap_.make_string("/usr");
+        m.attrs["exec_prefix"] = heap_.make_string("/usr");
+        m.attrs["base_exec_prefix"] = heap_.make_string("/usr");
         m.attrs["maxsize"] = Value::from_int(INT48_MAX_VAL);
         m.attrs["argv"] = heap_.alloc<ListObj>();
+        m.attrs["modules"] = heap_.alloc<DictObj>();
+        ModuleObj hinfo;
+        hinfo.name = "sys.hash_info";
+        hinfo.attrs["width"] = Value::from_int(64);
+        hinfo.attrs["modulus"] = Value::from_int((1LL << 46) - 1);
+        hinfo.attrs["inf"] = Value::from_int(314159);
+        hinfo.attrs["nan"] = Value::from_int(0);
+        hinfo.attrs["imag"] = Value::from_int(1000003);
+        hinfo.attrs["algorithm"] = heap_.make_string("siphash13");
+        hinfo.attrs["hash_bits"] = Value::from_int(64);
+        hinfo.attrs["seed_bits"] = Value::from_int(128);
+        hinfo.attrs["cutoff"] = Value::from_int(0);
+        m.attrs["hash_info"] = heap_.alloc<ModuleObj>(std::move(hinfo));
+        ModuleObj impl;
+        impl.name = "sys.implementation";
+        impl.attrs["name"] = heap_.make_string("pysafe");
+        impl.attrs["cache_tag"] = heap_.make_string("cpython-314");
+        impl.attrs["version"] = m.attrs["version_info"];
+        m.attrs["implementation"] = heap_.alloc<ModuleObj>(std::move(impl));
         std::vector<Value> paths;
         for (const auto& p : search_paths_) paths.push_back(heap_.make_string(p));
         m.attrs["path"] = heap_.alloc<ListObj>(ListObj{std::move(paths)});
@@ -345,6 +370,24 @@ void VM::register_stdlib_modules() {
     // zlib (native C++23 wrapper over libz — zero libpython!)
     add_mod("zlib", [&](ModuleObj& m) {
         m.attrs["MAX_WBITS"] = Value::from_int(MAX_WBITS);
+        m.attrs["Z_NO_FLUSH"] = Value::from_int(Z_NO_FLUSH);
+        m.attrs["Z_SYNC_FLUSH"] = Value::from_int(Z_SYNC_FLUSH);
+        m.attrs["Z_FULL_FLUSH"] = Value::from_int(Z_FULL_FLUSH);
+        m.attrs["Z_FINISH"] = Value::from_int(Z_FINISH);
+        m.attrs["Z_BEST_COMPRESSION"] = Value::from_int(Z_BEST_COMPRESSION);
+        m.attrs["Z_DEFAULT_COMPRESSION"] = Value::from_int(Z_DEFAULT_COMPRESSION);
+        m.attrs["Z_DEFAULT_STRATEGY"] = Value::from_int(Z_DEFAULT_STRATEGY);
+        m.attrs["DEFLATED"] = Value::from_int(Z_DEFLATED);
+        m.attrs["DEF_MEM_LEVEL"] = Value::from_int(8);
+        m.attrs["DEFLATED"] = Value::from_int(Z_DEFLATED);
+        m.attrs["DEF_MEM_LEVEL"] = Value::from_int(8);
+        m.attrs["Z_NO_FLUSH"] = Value::from_int(Z_NO_FLUSH);
+        m.attrs["Z_SYNC_FLUSH"] = Value::from_int(Z_SYNC_FLUSH);
+        m.attrs["Z_FULL_FLUSH"] = Value::from_int(Z_FULL_FLUSH);
+        m.attrs["Z_FINISH"] = Value::from_int(Z_FINISH);
+        m.attrs["Z_BEST_COMPRESSION"] = Value::from_int(Z_BEST_COMPRESSION);
+        m.attrs["Z_DEFAULT_COMPRESSION"] = Value::from_int(Z_DEFAULT_COMPRESSION);
+        m.attrs["Z_DEFAULT_STRATEGY"] = Value::from_int(Z_DEFAULT_STRATEGY);
         m.attrs["decompress"] = heap_.alloc<BuiltinObj>(BuiltinObj{"zlib.decompress", [](VM& vm, const auto& a) -> Value {
             const std::string& src = vm.heap().is<BytesObj>(a.at(0))
                                          ? vm.heap().get<BytesObj>(a[0]).data
@@ -486,8 +529,35 @@ void VM::register_stdlib_modules() {
             fs::create_directories(vm.heap().get<StringObj>(a.at(0)).data);
             return Value::none();
         });
+        f("mkdir", [](VM& vm, const auto& a) {
+            std::error_code ec;
+            if (!fs::create_directory(vm.heap().get<StringObj>(a.at(0)).data, ec) && ec) {
+                throw PyError("OSError", ec.message());
+            }
+            return Value::none();
+        });
+        f("rmdir", [](VM& vm, const auto& a) {
+            std::error_code ec;
+            fs::remove(vm.heap().get<StringObj>(a.at(0)).data, ec);
+            if (ec) throw PyError("OSError", ec.message());
+            return Value::none();
+        });
         f("remove", [](VM& vm, const auto& a) {
-            fs::remove(vm.heap().get<StringObj>(a.at(0)).data);
+            std::error_code ec;
+            fs::remove(vm.heap().get<StringObj>(a.at(0)).data, ec);
+            if (ec) throw PyError("OSError", ec.message());
+            return Value::none();
+        });
+        f("unlink", [](VM& vm, const auto& a) {
+            std::error_code ec;
+            fs::remove(vm.heap().get<StringObj>(a.at(0)).data, ec);
+            if (ec) throw PyError("OSError", ec.message());
+            return Value::none();
+        });
+        f("rename", [](VM& vm, const auto& a) {
+            std::error_code ec;
+            fs::rename(vm.heap().get<StringObj>(a.at(0)).data, vm.heap().get<StringObj>(a.at(1)).data, ec);
+            if (ec) throw PyError("OSError", ec.message());
             return Value::none();
         });
     });
@@ -538,6 +608,84 @@ void VM::register_stdlib_modules() {
             if (!std::regex_search(text, sm, rx, std::regex_constants::match_continuous)) return Value::none();
             return vm.heap().make_string(sm.str());
         });
+        f("fullmatch", [](VM& vm, const auto& a) {
+            std::regex rx(vm.heap().get<StringObj>(a.at(0)).data);
+            const std::string& text = vm.heap().get<StringObj>(a.at(1)).data;
+            std::smatch sm;
+            if (!std::regex_match(text, sm, rx)) return Value::none();
+            return vm.heap().make_string(sm.str());
+        });
+        m.attrs["IGNORECASE"] = Value::from_int(2);
+        m.attrs["I"] = Value::from_int(2);
+        m.attrs["MULTILINE"] = Value::from_int(8);
+        m.attrs["M"] = Value::from_int(8);
+        m.attrs["DOTALL"] = Value::from_int(16);
+        m.attrs["S"] = Value::from_int(16);
+        m.attrs["VERBOSE"] = Value::from_int(64);
+        m.attrs["X"] = Value::from_int(64);
+        m.attrs["ASCII"] = Value::from_int(256);
+        m.attrs["A"] = Value::from_int(256);
+        f("compile", [](VM& vm, const auto& a) {
+            std::string pat = vm.heap().get<StringObj>(a.at(0)).data;
+            int flags = (a.size() >= 2 && a[1].is_int()) ? static_cast<int>(a[1].as_int()) : 0;
+            auto rx_flags = std::regex_constants::ECMAScript;
+            if (flags & 2) rx_flags |= std::regex_constants::icase;
+            ModuleObj po;
+            po.name = "re.Pattern";
+            po.attrs["pattern"] = vm.heap().make_string(pat);
+            po.attrs["flags"] = Value::from_int(flags);
+            po.attrs["findall"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Pattern.findall", [pat, rx_flags](VM& vm2, const auto& b) {
+                std::regex rx(pat, rx_flags);
+                const std::string& text = vm2.heap().get<StringObj>(b.at(0)).data;
+                std::vector<Value> out;
+                for (auto it = std::sregex_iterator(text.begin(), text.end(), rx), end = std::sregex_iterator(); it != end; ++it) {
+                    out.push_back(vm2.heap().make_string(it->str()));
+                }
+                return vm2.heap().alloc<ListObj>(ListObj{std::move(out)});
+            }, nullptr});
+            po.attrs["sub"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Pattern.sub", [pat, rx_flags](VM& vm2, const auto& b) {
+                std::regex rx(pat, rx_flags);
+                const std::string& repl = vm2.heap().get<StringObj>(b.at(0)).data;
+                const std::string& text = vm2.heap().get<StringObj>(b.at(1)).data;
+                return vm2.heap().make_string(std::regex_replace(text, rx, repl));
+            }, nullptr});
+            po.attrs["search"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Pattern.search", [pat, rx_flags](VM& vm2, const auto& b) {
+                std::regex rx(pat, rx_flags);
+                const std::string& text = vm2.heap().get<StringObj>(b.at(0)).data;
+                std::smatch sm;
+                if (!std::regex_search(text, sm, rx)) return Value::none();
+                return vm2.heap().make_string(sm.str());
+            }, nullptr});
+            po.attrs["match"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Pattern.match", [pat, rx_flags](VM& vm2, const auto& b) {
+                std::regex rx(pat, rx_flags);
+                const std::string& text = vm2.heap().get<StringObj>(b.at(0)).data;
+                std::smatch sm;
+                if (!std::regex_search(text, sm, rx, std::regex_constants::match_continuous)) return Value::none();
+                return vm2.heap().make_string(sm.str());
+            }, nullptr});
+            po.attrs["fullmatch"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Pattern.fullmatch", [pat, rx_flags](VM& vm2, const auto& b) {
+                std::regex rx(pat, rx_flags);
+                const std::string& text = vm2.heap().get<StringObj>(b.at(0)).data;
+                std::smatch sm;
+                if (!std::regex_match(text, sm, rx)) return Value::none();
+                return vm2.heap().make_string(sm.str());
+            }, nullptr});
+            return vm.heap().alloc<ModuleObj>(std::move(po));
+        });
+        f("match", [](VM& vm, const auto& a) {
+            std::regex rx(vm.heap().get<StringObj>(a.at(0)).data);
+            const std::string& text = vm.heap().get<StringObj>(a.at(1)).data;
+            std::smatch sm;
+            if (!std::regex_search(text, sm, rx, std::regex_constants::match_continuous)) return Value::none();
+            return vm.heap().make_string(sm.str());
+        });
+        f("fullmatch", [](VM& vm, const auto& a) {
+            std::regex rx(vm.heap().get<StringObj>(a.at(0)).data);
+            const std::string& text = vm.heap().get<StringObj>(a.at(1)).data;
+            std::smatch sm;
+            if (!std::regex_match(text, sm, rx)) return Value::none();
+            return vm.heap().make_string(sm.str());
+        });
     });
 
     // 7. random
@@ -566,6 +714,45 @@ void VM::register_stdlib_modules() {
             std::shuffle(items.begin(), items.end(), global_rng());
             return Value::none();
         });
+        ClassObj sys_rng;
+        sys_rng.name = "SystemRandom";
+        sys_rng.methods["random"] = heap_.alloc<BuiltinObj>(BuiltinObj{"SystemRandom.random", [](VM&, const auto&) {
+            std::random_device rd;
+            std::uniform_real_distribution<double> d(0.0, 1.0);
+            return Value::from_float(d(rd));
+        }, nullptr});
+        sys_rng.methods["randbelow"] = heap_.alloc<BuiltinObj>(BuiltinObj{"SystemRandom.randbelow", [](VM&, const auto& a) {
+            int64_t n = a.size() >= 2 ? a[1].as_int() : a.at(0).as_int();
+            if (n <= 0) throw PyError("ValueError", "Upper bound must be positive.");
+            std::random_device rd;
+            std::uniform_int_distribution<int64_t> d(0, n - 1);
+            return Value::from_int(d(rd));
+        }, nullptr});
+        sys_rng.methods["choice"] = heap_.alloc<BuiltinObj>(BuiltinObj{"SystemRandom.choice", [](VM& vm, const auto& a) {
+            auto items = vm.to_vector(a.size() >= 2 ? a[1] : a.at(0));
+            if (items.empty()) throw PyError("IndexError", "cannot choose from an empty sequence");
+            std::random_device rd;
+            std::uniform_int_distribution<size_t> d(0, items.size() - 1);
+            return items[d(rd)];
+        }, nullptr});
+        sys_rng.methods["getrandbits"] = heap_.alloc<BuiltinObj>(BuiltinObj{"SystemRandom.getrandbits", [](VM&, const auto& a) {
+            int64_t k = a.size() >= 2 ? a[1].as_int() : a.at(0).as_int();
+            if (k <= 0) return Value::from_int(0);
+            if (k > 47) k = 47;
+            std::random_device rd;
+            uint64_t r = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+            return Value::from_int(static_cast<int64_t>(r & ((1ULL << k) - 1)));
+        }, nullptr});
+        sys_rng.methods["randbytes"] = heap_.alloc<BuiltinObj>(BuiltinObj{"SystemRandom.randbytes", [](VM& vm, const auto& a) {
+            int64_t n = a.size() >= 2 ? a[1].as_int() : a.at(0).as_int();
+            if (n < 0) throw PyError("ValueError", "number of bytes must be non-negative");
+            std::string out(static_cast<size_t>(n), '\0');
+            std::random_device rd;
+            std::uniform_int_distribution<int> d(0, 255);
+            for (int64_t i = 0; i < n; ++i) out[static_cast<size_t>(i)] = static_cast<char>(d(rd));
+            return vm.heap().make_bytes(std::move(out));
+        }, nullptr});
+        m.attrs["SystemRandom"] = heap_.alloc<ClassObj>(std::move(sys_rng));
     });
 
     // 8. hashlib
@@ -941,6 +1128,15 @@ void VM::register_stdlib_modules() {
     add_mod("threading", [&](ModuleObj& m) {
         m.attrs["Lock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"Lock", make_lock, nullptr});
         m.attrs["RLock"] = heap_.alloc<BuiltinObj>(BuiltinObj{"RLock", make_lock, nullptr});
+        m.attrs["Condition"] = heap_.alloc<BuiltinObj>(BuiltinObj{"Condition", [make_lock](VM& vm, const auto& a) {
+            Value lk = make_lock(vm, a);
+            auto& attrs = vm.heap().get<ModuleObj>(lk).attrs;
+            auto noop = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Condition.noop", [](VM&, const auto&) { return Value::none(); }, nullptr});
+            attrs["wait"] = vm.heap().alloc<BuiltinObj>(BuiltinObj{"Condition.wait", [](VM&, const auto&) { return Value::from_bool(true); }, nullptr});
+            attrs["notify"] = noop;
+            attrs["notify_all"] = noop;
+            return lk;
+        }, nullptr});
         m.attrs["local"] = heap_.alloc<ClassObj>(ClassObj{"local", {}, {}, {}});
         m.attrs["get_ident"] = heap_.alloc<BuiltinObj>(BuiltinObj{"get_ident", [](VM&, const auto&) { return Value::from_int(1); }, nullptr});
     });
@@ -1154,7 +1350,15 @@ void VM::register_stdlib_modules() {
         };
         m.attrs["StringIO"] = heap_.alloc<BuiltinObj>(BuiltinObj{"StringIO", make_mem_io(false), nullptr});
         m.attrs["BytesIO"] = heap_.alloc<BuiltinObj>(BuiltinObj{"BytesIO", make_mem_io(true), nullptr});
-        m.attrs["IOBase"] = heap_.alloc<ClassObj>(ClassObj{"IOBase", {}, {}, {}});
+        Value io_base = heap_.alloc<ClassObj>(ClassObj{"IOBase", {}, {}, {}});
+        m.attrs["IOBase"] = io_base;
+        m.attrs["RawIOBase"] = heap_.alloc<ClassObj>(ClassObj{"RawIOBase", {io_base.as_obj()}, {}, {}});
+        m.attrs["BufferedIOBase"] = heap_.alloc<ClassObj>(ClassObj{"BufferedIOBase", {io_base.as_obj()}, {}, {}});
+        m.attrs["TextIOBase"] = heap_.alloc<ClassObj>(ClassObj{"TextIOBase", {io_base.as_obj()}, {}, {}});
+        m.attrs["DEFAULT_BUFFER_SIZE"] = Value::from_int(8192);
+        m.attrs["SEEK_SET"] = Value::from_int(0);
+        m.attrs["SEEK_CUR"] = Value::from_int(1);
+        m.attrs["SEEK_END"] = Value::from_int(2);
     };
     add_mod("io", build_io);
     add_mod("_io", build_io);
@@ -1390,11 +1594,15 @@ void VM::register_stdlib_modules() {
         m.attrs["property"] = get_global("property");
         m.attrs["member"] = m.attrs["unique"];
         m.attrs["nonmember"] = m.attrs["unique"];
+        m.attrs["_simple_enum"] = heap_.alloc<BuiltinObj>(BuiltinObj{"enum._simple_enum", [](VM& vm, const auto&) {
+            return vm.heap().alloc<BuiltinObj>(BuiltinObj{"enum._simple_enum_dec", [](VM&, const auto& a) { return a.at(0); }, nullptr});
+        }, nullptr});
     });
 
     // 26. Internal C-module aliases used by Python stdlib .py wrappers
-    modules_["_operator"] = modules_["operator"];
-    modules_["_collections"] = modules_["collections"];
+    // `operator` / `_operator` and `collections` / `_collections` are provided by embedded pure-Python modules.
+    modules_.erase("operator");
+    modules_.erase("collections");
     modules_["_functools"] = modules_["functools"];
     modules_["_abc"] = modules_["abc"];
     modules_["_random"] = modules_["random"];
@@ -1404,6 +1612,19 @@ void VM::register_stdlib_modules() {
     modules_["_struct"] = modules_["struct"];
     modules_["_signal"] = modules_["signal"];
     modules_["_stat"] = modules_["stat"];
+
+    // Populate sys.modules with all initially registered modules
+    auto sys_it = modules_.find("sys");
+    if (sys_it != modules_.end() && heap_.is<ModuleObj>(sys_it->second)) {
+        auto& sys_attrs = heap_.get<ModuleObj>(sys_it->second).attrs;
+        auto sm_it = sys_attrs.find("modules");
+        if (sm_it != sys_attrs.end() && heap_.is<DictObj>(sm_it->second)) {
+            auto& sm_dict = heap_.get<DictObj>(sm_it->second);
+            for (const auto& [mname, mval] : modules_) {
+                heap_.dict_set(sm_dict, heap_.make_string(mname), mval);
+            }
+        }
+    }
 }
 
 } // namespace pysafe

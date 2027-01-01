@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pysafe VERSION 0.4.1 LANGUAGES CXX)
+project(pysafe VERSION 0.4.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,7 @@ add_library(pysafe_core STATIC
     src/vm.cpp
     src/stdlib_modules.cpp
     src/module_loader.cpp
+    src/embedded_py.cpp
     src/elf_emitter.cpp
     src/pkg_manager.cpp
     src/ffi_bridge.cpp

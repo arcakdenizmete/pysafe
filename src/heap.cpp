@@ -65,6 +65,10 @@ bool Heap::is_truthy(Value v) const {
         if (auto* st = std::get_if<SetObj>(&var)) return st->live_count > 0;
         if (auto* r = std::get_if<RangeObj>(&var)) return r->length() > 0;
         if (auto* c = std::get_if<ComplexObj>(&var)) return c->real != 0.0 || c->imag != 0.0;
+        if (std::holds_alternative<InstanceObj>(var) && truth_hook_) {
+            bool result = true;
+            if (truth_hook_(truth_ctx_, v, result)) return result;
+        }
         return true;
     }
     return true;
@@ -292,7 +296,12 @@ std::string Heap::to_string(Value v, bool repr_mode) const {
     }
     if (auto* fn = std::get_if<FunctionObj>(&var)) return "<function " + fn->name + ">";
     if (std::holds_alternative<GeneratorObj>(var)) return "<generator object>";
-    if (auto* b = std::get_if<BuiltinObj>(&var)) return "<built-in function " + b->name + ">";
+    if (auto* b = std::get_if<BuiltinObj>(&var)) {
+        static const char* const kTypeNames[] = {"int", "float", "str", "bytes", "bytearray", "list", "tuple", "dict", "set",
+                                                 "frozenset", "bool", "object", "type", "complex", "range", "slice"};
+        for (const char* tn : kTypeNames) if (b->name == tn) return std::string("<class '") + tn + "'>";
+        return "<built-in function " + b->name + ">";
+    }
     if (auto* c = std::get_if<ClassObj>(&var)) return "<class '" + c->name + "'>";
     if (auto* inst = std::get_if<InstanceObj>(&var)) {
         return "<" + get<ClassObj>(inst->klass).name + " object>";

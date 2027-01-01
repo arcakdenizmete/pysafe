@@ -1,5 +1,6 @@
 #include "compiler.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace pysafe {
@@ -26,9 +27,9 @@ int Compiler::resolve_free(size_t scope_idx, const std::string& name) {
     Scope& parent = scopes_[scope_idx - 1];
     if (!parent.is_function) return -1;
 
-    // Check if parent owns this local
+    // Check if parent owns this local (class-body scopes are never visible to nested functions)
     auto pit = parent.locals.find(name);
-    if (pit != parent.locals.end() && !parent.globals.count(name) && !parent.nonlocals.count(name)) {
+    if (!parent.is_class_body && pit != parent.locals.end() && !parent.globals.count(name) && !parent.nonlocals.count(name)) {
         parent.cell_locals.insert(name);
         uint16_t cell_idx = static_cast<uint16_t>(sc.captures.size());
         sc.captures.push_back(CaptureInfo{true, pit->second});
@@ -102,6 +103,9 @@ void Compiler::prescan_locals(const std::vector<StmtPtr>& stmts, Scope& scope) {
     for (const auto& st : stmts) {
         if (auto* a = std::get_if<AssignStmt>(&st->node)) {
             for (const auto& tgt : a->targets) collect_target_names(*tgt, scope);
+        } else if (auto* an = std::get_if<AnnAssignStmt>(&st->node)) {
+            if (an->value) add_local(an->name);
+            if (scope.is_class_body) add_local("__annotations__");
         } else if (auto* aa = std::get_if<AugAssignStmt>(&st->node)) {
             collect_target_names(*aa->target, scope);
         } else if (auto* f = std::get_if<ForStmt>(&st->node)) {
@@ -161,6 +165,8 @@ bool Compiler::contains_yield(const std::vector<StmtPtr>& stmts) const {
             if (expr_contains_yield(*es->expr)) return true;
         } else if (auto* as = std::get_if<AssignStmt>(&s->node)) {
             if (expr_contains_yield(*as->value)) return true;
+        } else if (auto* an = std::get_if<AnnAssignStmt>(&s->node)) {
+            if (an->value && expr_contains_yield(*an->value)) return true;
         } else if (auto* ifs = std::get_if<IfStmt>(&s->node)) {
             for (const auto& br : ifs->branches) if (contains_yield(br.body)) return true;
             if (contains_yield(ifs->else_body)) return true;
@@ -259,7 +265,7 @@ void Compiler::emit_value_const(Value v, uint32_t line) {
 
 void Compiler::compile_load_var(const std::string& name, uint32_t line) {
     int slot = resolve_local(name);
-    if (slot >= 0) {
+    if (slot >= 0 && (!cur().is_class_body || cur().bound_in_class.count(name))) {
         if (cur().cell_locals.count(name)) {
             chunk().emit(OpCode::LOAD_DEREF, line);
             chunk().emit_u16(static_cast<uint16_t>(slot), line);
@@ -284,6 +290,7 @@ void Compiler::compile_load_var(const std::string& name, uint32_t line) {
 void Compiler::compile_store_var(const std::string& name, uint32_t line) {
     int slot = resolve_local(name);
     if (slot >= 0) {
+        if (cur().is_class_body) cur().bound_in_class.insert(name);
         if (cur().cell_locals.count(name)) {
             chunk().emit(OpCode::STORE_DEREF, line);
             chunk().emit_u16(static_cast<uint16_t>(slot), line);
@@ -393,7 +400,8 @@ void Compiler::emit_compare_op(CompareOp op, uint32_t line) {
 }
 
 void Compiler::compile_function_and_push(const std::string& name, const std::vector<ParamDef>& params,
-                                         const std::vector<StmtPtr>& body, bool is_async, uint32_t line) {
+                                         const std::vector<StmtPtr>& body, bool is_async, uint32_t line,
+                                         const std::vector<std::string>* class_ns_names) {
     FunctionObj fn;
     fn.name = name;
     fn.is_async = is_async;
@@ -404,6 +412,7 @@ void Compiler::compile_function_and_push(const std::string& name, const std::vec
     Scope sc;
     sc.chunk = fn.chunk;
     sc.is_function = true;
+    sc.is_class_body = class_ns_names != nullptr;
 
     bool has_dynamic_defaults = false;
     std::vector<const Expr*> default_exprs;
@@ -433,7 +442,25 @@ void Compiler::compile_function_and_push(const std::string& name, const std::vec
 
     prescan_locals(body, sc);
     scopes_.push_back(std::move(sc));
+    if (class_ns_names && cur().locals.count("__annotations__")) {
+        chunk().emit(OpCode::BUILD_DICT, line);
+        chunk().emit_u16(0, line);
+        compile_store_var("__annotations__", line);
+    }
     compile_stmts(body);
+    if (class_ns_names) {
+        // Class body epilogue: return {name: value, ...} for every name bound in the class namespace.
+        uint16_t emitted = 0;
+        for (const auto& n : *class_ns_names) {
+            if (!cur().bound_in_class.count(n)) continue;
+            emit_value_const(heap_.make_string(n), line);
+            compile_load_var(n, line);
+            ++emitted;
+        }
+        chunk().emit(OpCode::BUILD_DICT, line);
+        chunk().emit_u16(emitted, line);
+        chunk().emit(OpCode::RETURN, line);
+    }
 
     // If any local in this function was captured by an inner function, prepend MAKE_CELL instructions
     // Wait: we can rewrite LOAD_LOCAL/STORE_LOCAL for cell_locals cleanly:
@@ -771,6 +798,20 @@ void Compiler::compile_stmt(const Stmt& stmt) {
         return;
     }
 
+    if (auto* an = std::get_if<AnnAssignStmt>(&stmt.node)) {
+        if (an->value) {
+            compile_expr(*an->value);
+            compile_store_var(an->name, ln);
+        }
+        if (cur().is_class_body && cur().locals.count("__annotations__")) {
+            compile_load_var("__annotations__", ln);
+            emit_value_const(heap_.make_string(an->name), ln);
+            emit_value_const(heap_.make_string(an->annotation), ln);
+            chunk().emit(OpCode::SET_INDEX, ln);
+        }
+        return;
+    }
+
     if (auto* aas = std::get_if<AugAssignStmt>(&stmt.node)) {
         if ((aas->op == BinaryOp::ADD || aas->op == BinaryOp::SUB) &&
             std::holds_alternative<VarExpr>(aas->target->node)) {
@@ -953,31 +994,21 @@ void Compiler::compile_stmt(const Stmt& stmt) {
     if (auto* cd = std::get_if<ClassDefStmt>(&stmt.node)) {
         for (const auto& dec : cd->decorators) compile_expr(*dec);
         for (const auto& base : cd->bases) compile_expr(*base);
-        uint16_t method_count = 0;
+        Scope probe;
+        probe.chunk = std::make_shared<Chunk>();
+        probe.is_function = true;
+        probe.is_class_body = true;
+        prescan_locals(cd->body, probe);
+        std::vector<std::pair<uint16_t, std::string>> ordered;
+        for (const auto& [n, slot] : probe.locals) ordered.emplace_back(slot, n);
+        std::sort(ordered.begin(), ordered.end());
+        std::vector<std::string> ns_names;
+        for (const auto& [slot, n] : ordered) ns_names.push_back(n);
+        compile_function_and_push(cd->name, {}, cd->body, false, ln, &ns_names);
+        chunk().emit(OpCode::CALL, ln);
+        chunk().emit_u8(0, ln);
+        uint16_t method_count = 0xFFFF; // sentinel: namespace dict is on the stack
         uint16_t attr_count = 0;
-        for (const auto& st : cd->body) {
-            if (auto* fd = std::get_if<FuncDefStmt>(&st->node)) {
-                emit_value_const(heap_.make_string(fd->name), st->line);
-                for (const auto& dec : fd->decorators) compile_expr(*dec);
-                compile_function_and_push(cd->name + "." + fd->name, fd->params, fd->body, fd->is_async, st->line);
-                for (size_t i = 0; i < fd->decorators.size(); ++i) {
-                    chunk().emit(OpCode::CALL, st->line);
-                    chunk().emit_u8(1, st->line);
-                }
-                ++method_count;
-            }
-        }
-        for (const auto& st : cd->body) {
-            if (auto* as = std::get_if<AssignStmt>(&st->node)) {
-                if (as->targets.size() == 1) {
-                    if (auto* v = std::get_if<VarExpr>(&as->targets[0]->node)) {
-                        emit_value_const(heap_.make_string(v->name), st->line);
-                        compile_expr(*as->value);
-                        ++attr_count;
-                    }
-                }
-            }
-        }
         uint16_t name_idx = chunk().add_name(cd->name);
         chunk().emit(OpCode::MAKE_CLASS, ln);
         chunk().emit_u16(name_idx, ln);
@@ -1033,6 +1064,12 @@ void Compiler::compile_stmt(const Stmt& stmt) {
 
         // Exception path: stack has [exc_msg, exc_type]
         chunk().patch_jump(try_patch, static_cast<uint16_t>(chunk().code.size()));
+        uint16_t exc_type_slot = alloc_hidden_local();
+        uint16_t exc_msg_slot = alloc_hidden_local();
+        chunk().emit(OpCode::STORE_LOCAL, ln);
+        chunk().emit_u16(exc_type_slot, ln);
+        chunk().emit(OpCode::STORE_LOCAL, ln);
+        chunk().emit_u16(exc_msg_slot, ln);
         uint16_t suppressed_slot = alloc_hidden_local();
         chunk().emit(OpCode::LOAD_FALSE, ln);
         chunk().emit(OpCode::STORE_LOCAL, ln);
@@ -1044,8 +1081,10 @@ void Compiler::compile_stmt(const Stmt& stmt) {
             uint16_t exit_idx = chunk().add_name("__exit__");
             chunk().emit(OpCode::GET_ATTR, ln);
             chunk().emit_u16(exit_idx, ln);
-            chunk().emit(OpCode::LOAD_NONE, ln);
-            chunk().emit(OpCode::LOAD_NONE, ln);
+            chunk().emit(OpCode::LOAD_LOCAL, ln);
+            chunk().emit_u16(exc_type_slot, ln);
+            chunk().emit(OpCode::LOAD_LOCAL, ln);
+            chunk().emit_u16(exc_msg_slot, ln);
             chunk().emit(OpCode::LOAD_NONE, ln);
             chunk().emit(OpCode::CALL, ln);
             chunk().emit_u8(3, ln);
@@ -1058,12 +1097,10 @@ void Compiler::compile_stmt(const Stmt& stmt) {
         chunk().emit(OpCode::LOAD_LOCAL, ln);
         chunk().emit_u16(suppressed_slot, ln);
         size_t sup_ok = chunk().emit_jump(OpCode::JUMP_IF_TRUE, ln);
-        chunk().emit(OpCode::POP, ln); // pop exc_type
-        chunk().emit(OpCode::RAISE, ln); // re-raise exc_msg
+        chunk().emit(OpCode::LOAD_NONE, ln);
+        chunk().emit(OpCode::RAISE, ln); // re-raise active exception
 
         chunk().patch_jump(sup_ok, static_cast<uint16_t>(chunk().code.size()));
-        chunk().emit(OpCode::POP, ln); // pop exc_type
-        chunk().emit(OpCode::POP, ln); // pop exc_msg
         chunk().patch_jump(end_jmp, static_cast<uint16_t>(chunk().code.size()));
         return;
     }
@@ -1160,8 +1197,10 @@ void Compiler::compile_stmt(const Stmt& stmt) {
                 chunk().patch_jump(next_clause_patch, static_cast<uint16_t>(chunk().code.size()));
             }
         }
-        chunk().emit(OpCode::POP, ln);
-        chunk().emit(OpCode::RAISE, ln);
+        chunk().emit(OpCode::POP, ln); // pop exc_type
+        chunk().emit(OpCode::POP, ln); // pop exc_msg
+        chunk().emit(OpCode::LOAD_NONE, ln);
+        chunk().emit(OpCode::RAISE, ln); // re-raise active exception
 
         uint16_t after_except = static_cast<uint16_t>(chunk().code.size());
         chunk().patch_jump(end_try_jmp, after_except);
@@ -1173,7 +1212,7 @@ void Compiler::compile_stmt(const Stmt& stmt) {
 
     if (auto* rs = std::get_if<RaiseStmt>(&stmt.node)) {
         if (rs->exc) compile_expr(*rs->exc);
-        else emit_value_const(heap_.make_string("RuntimeError"), ln);
+        else chunk().emit(OpCode::LOAD_NONE, ln);
         chunk().emit(OpCode::RAISE, ln);
         return;
     }
@@ -1224,6 +1263,14 @@ void Compiler::compile_stmt(const Stmt& stmt) {
             chunk().emit(OpCode::IMPORT, ln);
             chunk().emit_u16(idx, ln);
             chunk().emit_u8(0, ln);
+            auto dot = item.module_name.find('.');
+            if (dot != std::string::npos && item.alias == item.module_name.substr(0, dot)) {
+                chunk().emit(OpCode::POP, ln);
+                uint16_t top_idx = chunk().add_name(item.alias);
+                chunk().emit(OpCode::IMPORT, ln);
+                chunk().emit_u16(top_idx, ln);
+                chunk().emit_u8(0, ln);
+            }
             compile_store_var(item.alias, ln);
         }
         return;
