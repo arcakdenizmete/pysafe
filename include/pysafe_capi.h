@@ -92,6 +92,93 @@ int PyDict_SetItemString(PyObject* d, const char* key, PyObject* val);
 PyObject* PyNumber_Add(PyObject* a, PyObject* b);
 void PyErr_SetString(PyObject* exc, const char* msg);
 
+/* Exact CPython 3.14 x86-64 PyTypeObject (416 bytes, zero Python.h) */
+typedef struct _typeobject {
+    int64_t ob_refcnt;
+    struct _typeobject* ob_type;
+    int64_t ob_size;
+    const char* tp_name;
+    Py_ssize_t tp_basicsize;
+    Py_ssize_t tp_itemsize;
+    void (*tp_dealloc)(PyObject*);
+    Py_ssize_t tp_vectorcall_offset;
+    void* tp_getattr;
+    void* tp_setattr;
+    void* tp_as_async;
+    PyObject* (*tp_repr)(PyObject*);
+    void* tp_as_number;
+    void* tp_as_sequence;
+    void* tp_as_mapping;
+    int64_t (*tp_hash)(PyObject*);
+    PyObject* (*tp_call)(PyObject*, PyObject*, PyObject*);
+    PyObject* (*tp_str)(PyObject*);
+    PyObject* (*tp_getattro)(PyObject*, PyObject*);
+    int (*tp_setattro)(PyObject*, PyObject*, PyObject*);
+    void* tp_as_buffer;
+    unsigned long tp_flags;
+    const char* tp_doc;
+    void* tp_traverse;
+    void* tp_clear;
+    PyObject* (*tp_richcompare)(PyObject*, PyObject*, int);
+    Py_ssize_t tp_weaklistoffset;
+    PyObject* (*tp_iter)(PyObject*);
+    PyObject* (*tp_iternext)(PyObject*);
+    PyMethodDef* tp_methods;
+    void* tp_members;
+    void* tp_getset;
+    struct _typeobject* tp_base;
+    PyObject* tp_dict;
+    void* tp_descr_get;
+    void* tp_descr_set;
+    Py_ssize_t tp_dictoffset;
+    int (*tp_init)(PyObject*, PyObject*, PyObject*);
+    PyObject* (*tp_alloc)(struct _typeobject*, Py_ssize_t);
+    PyObject* (*tp_new)(struct _typeobject*, PyObject*, PyObject*);
+    void (*tp_free)(void*);
+    void* tp_is_gc;
+    PyObject* tp_bases;
+    PyObject* tp_mro;
+    PyObject* tp_cache;
+    void* tp_subclasses;
+    PyObject* tp_weaklist;
+    void (*tp_del)(PyObject*);
+    unsigned int tp_version_tag;
+    void (*tp_finalize)(PyObject*);
+    void* tp_vectorcall;
+    unsigned char tp_watched;
+    uint16_t tp_versions_used;
+} PyTypeObject;
+
+#define PyVarObject_HEAD_INIT(type, size) 1, (type), (size),
+#define Py_TPFLAGS_BASETYPE (1UL << 10)
+#define Py_TPFLAGS_READY    (1UL << 12)
+#define Py_TPFLAGS_DEFAULT  0UL
+
+int PyType_Ready(PyTypeObject* type);
+PyObject* PyType_GenericAlloc(PyTypeObject* type, Py_ssize_t nitems);
+PyObject* PyType_GenericNew(PyTypeObject* type, PyObject* args, PyObject* kwds);
+int PyModule_AddType(PyObject* mod, PyTypeObject* type);
+void* PyCapsule_Import(const char* name, int no_block);
+
+/* Exact CPython 3.14 PyDateTime_CAPI (15 pointers, zero Python.h) */
+typedef struct {
+    PyTypeObject* DateType;
+    PyTypeObject* DateTimeType;
+    PyTypeObject* TimeType;
+    PyTypeObject* DeltaType;
+    PyTypeObject* TZInfoType;
+    PyObject* TimeZone_UTC;
+    PyObject* (*Date_FromDate)(int, int, int, PyTypeObject*);
+    PyObject* (*DateTime_FromDateAndTime)(int, int, int, int, int, int, int, PyObject*, PyTypeObject*);
+    PyObject* (*Time_FromTime)(int, int, int, int, PyObject*, PyTypeObject*);
+    PyObject* (*Delta_FromDelta)(int, int, int, int, PyTypeObject*);
+    PyObject* (*TimeZone_FromTimeZone)(PyObject*, PyObject*);
+    PyObject* (*DateTime_FromTimestamp)(PyObject*, PyObject*, PyObject*);
+    PyObject* (*Date_FromTimestamp)(PyObject*, PyObject*);
+    PyObject* (*DateTime_FromDateAndTimeAndFold)(int, int, int, int, int, int, int, PyObject*, int, PyTypeObject*);
+    PyObject* (*Time_FromTimeAndFold)(int, int, int, int, PyObject*, int, PyTypeObject*);
+} PyDateTime_CAPI;
+
 #ifdef __cplusplus
 }
 #endif

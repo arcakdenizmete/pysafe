@@ -517,6 +517,15 @@ void VM::register_stdlib_modules() {
             if (v) return vm.heap().make_string(v);
             return a.size() >= 2 ? a[1] : Value::none();
         });
+        f("putenv", [](VM& vm, const auto& a) {
+            ::setenv(vm.heap().get<StringObj>(a.at(0)).data.c_str(),
+                     vm.heap().get<StringObj>(a.at(1)).data.c_str(), 1);
+            return Value::none();
+        });
+        f("unsetenv", [](VM& vm, const auto& a) {
+            ::unsetenv(vm.heap().get<StringObj>(a.at(0)).data.c_str());
+            return Value::none();
+        });
         f("listdir", [](VM& vm, const auto& a) {
             std::string dir = a.empty() ? "." : vm.heap().get<StringObj>(a[0]).data;
             std::vector<Value> items;

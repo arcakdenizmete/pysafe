@@ -79,11 +79,15 @@ struct CpyInterpreterState {
     void* eval_frame = nullptr;
 };
 struct CpyThreadState {
-    CpyInterpreterState* interp = nullptr;
+    CpyThreadState* prev = nullptr;
     CpyThreadState* next = nullptr;
+    CpyInterpreterState* interp = nullptr;
+    uintptr_t eval_breaker = 0;
+    uint64_t padding[16] = {};
 };
+static_assert(offsetof(CpyThreadState, interp) == 16);
 CpyInterpreterState g_main_interp{0, nullptr};
-thread_local CpyThreadState g_main_tstate{&g_main_interp, nullptr};
+thread_local CpyThreadState g_main_tstate{nullptr, nullptr, &g_main_interp, 0, {}};
 thread_local std::unordered_map<uintptr_t, std::unordered_map<int, void*>> g_code_extras;
 thread_local int g_next_code_extra_idx = 0;
 thread_local std::unordered_map<uintptr_t, CpyObject*> g_weakrefs;
@@ -160,6 +164,7 @@ CpyObject* PyObject_GetItem(CpyObject* o, CpyObject* k);
 CpyObject* PyImport_ImportModule(const char* name);
 CpyObject* PyModule_Create2(CpyModuleDef* def, int apiver);
 int PyModule_AddObject(CpyObject* mod, const char* name, CpyObject* val);
+int PyType_Ready(CpyTypeObject* t);
 CpyObject* PyCapsule_New(void* ptr, const char* name, void* destructor);
 void* PyCapsule_GetPointer(CpyObject* cap, const char* name);
 }
@@ -1119,7 +1124,6 @@ CpyObject* PyType_GenericNew(CpyTypeObject* tp, CpyObject* args, CpyObject* kwds
 }
 CpyObject* PyType_FromSpec(void* spec) {
     auto tp = std::make_unique<CpyTypeObject>();
-    std::memset(tp.get(), 0, sizeof(CpyTypeObject));
     tp->ob_refcnt = 1000000;
     tp->ob_type = &PyType_Type;
     tp->tp_name = spec ? *reinterpret_cast<const char**>(spec) : "dynamic_type";
@@ -1150,8 +1154,11 @@ int PyCapsule_SetContext(CpyObject* cap, void* ctx) {
     return 0;
 }
 const char* PyCapsule_GetName(CpyObject* cap) {
+    if (!cap) return nullptr;
     auto it = g_capsules.find(reinterpret_cast<uintptr_t>(cap));
-    return it != g_capsules.end() ? it->second.name.c_str() : nullptr;
+    if (it != g_capsules.end()) return it->second.name.c_str();
+    auto vit = g_capsules_by_val.find(cap->vm_val.raw_bits());
+    return vit != g_capsules_by_val.end() ? vit->second.name.c_str() : nullptr;
 }
 int PyCapsule_SetName(CpyObject* cap, const char* name) {
     auto it = g_capsules.find(reinterpret_cast<uintptr_t>(cap));
@@ -1166,9 +1173,16 @@ int PyCapsule_SetDestructor(CpyObject* cap, void (*destr)(CpyObject*)) {
     return 0;
 }
 int PyCapsule_IsValid(CpyObject* cap, const char* name) {
+    if (!cap) return 0;
+    const CpyCapsuleData* found = nullptr;
     auto it = g_capsules.find(reinterpret_cast<uintptr_t>(cap));
-    if (it == g_capsules.end()) return 0;
-    if (name && it->second.name != name) return 0;
+    if (it != g_capsules.end()) found = &it->second;
+    else {
+        auto vit = g_capsules_by_val.find(cap->vm_val.raw_bits());
+        if (vit != g_capsules_by_val.end()) found = &vit->second;
+    }
+    if (!found) return 0;
+    if (name && found->name != name) return 0;
     return 1;
 }
 void* PyCapsule_Import(const char* name, int no_block) {
@@ -1233,7 +1247,11 @@ int PyModule_AddFunctions(CpyObject* mod, CpyMethodDef* functions) {
 }
 int PyModule_AddType(CpyObject* mod, CpyTypeObject* type) {
     if (!mod || !type || !type->tp_name) return -1;
-    return PyModule_AddObject(mod, type->tp_name, reinterpret_cast<CpyObject*>(type));
+    if (PyType_Ready(type) < 0) return -1;
+    std::string full(type->tp_name);
+    auto dot = full.rfind('.');
+    std::string short_name = (dot == std::string::npos) ? full : full.substr(dot + 1);
+    return PyModule_AddObject(mod, short_name.c_str(), reinterpret_cast<CpyObject*>(type));
 }
 CpyObject* PyModule_GetDict(CpyObject* mod) {
     CpyObject* d = PyDict_New();
@@ -1313,7 +1331,6 @@ void PyErr_WriteUnraisable(CpyObject* obj) { (void)obj; PyErr_Clear(); }
 CpyObject* PyErr_NewException(const char* name, CpyObject* base, CpyObject* dict) {
     (void)base; (void)dict;
     auto tp = std::make_unique<CpyTypeObject>();
-    std::memset(tp.get(), 0, sizeof(CpyTypeObject));
     tp->ob_refcnt = 1000000;
     tp->ob_type = &PyType_Type;
     tp->tp_name = name ? name : "CustomError";

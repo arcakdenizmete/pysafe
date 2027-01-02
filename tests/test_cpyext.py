@@ -45,4 +45,10 @@ print("fnmatch_str:", fnmatch.fnmatch("test_1.py", "*.py"), len(string.digits), 
 out = subprocess.check_output(["echo", "hi_pysafe"])
 print("subproc:", out.strip() if isinstance(out, str) else out.decode().strip())
 
+import _typedemo
+dt_date, dt_delta = _typedemo.datetime_capi_check()
+print("dt_capi:", dt_date.year, dt_date.month, dt_date.day, dt_delta.days, dt_delta.seconds)
+ctr = _typedemo.Counter(10)
+print("ctype:", _typedemo.type_ready_flags(), ctr.get(), ctr.inc(5), ctr.inc(), ctr.get())
+
 print("CPYEXT_AND_STDLIB_ALL_OK")

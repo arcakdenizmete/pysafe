@@ -263,7 +263,7 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
         if (!found_so.empty()) {
             // First try CPython C-API emulation layer (PyInit_<stem>) — zero libpython!
             Value ext_mod;
-            if (cpyext_try_load_module(*this, found_so, parts.back(), ext_mod)) {
+            if (cpyext_try_load_module(*this, found_so, parts.back(), ext_mod, full_name)) {
                 modules_[full_name] = ext_mod;
                 sync_sys_modules(full_name, ext_mod);
                 return ext_mod;
@@ -358,6 +358,11 @@ Value VM::import_module(const std::string& raw_name, int relative_level, const s
 
     if (!parent_mod_val.is_none() && heap_.is<ModuleObj>(parent_mod_val)) {
         heap_.get<ModuleObj>(parent_mod_val).attrs[parts.back()] = mod_val;
+    }
+
+    if (full_name == "datetime" && heap_.is<ModuleObj>(mod_val)) {
+        Value cap = cpyext_make_datetime_capi_capsule(*this);
+        heap_.get<ModuleObj>(mod_val).attrs["datetime_CAPI"] = cap;
     }
 
     // For `import a.b` without `as`, Python returns top-level `a` if caller expects it;

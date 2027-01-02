@@ -136,6 +136,109 @@ C
 /usr/bin/gcc -shared -fPIC -O2 -I"$ROOT/include" /tmp/_mpdemo.c \
     -o /tmp/_mpdemo.cpython-314-x86_64-linux-gnu.so
 
+cat > /tmp/_typedemo.c <<'C'
+#include "pysafe_capi.h"
+
+typedef struct {
+    PyObject ob_base;
+    long count;
+} CounterObj;
+
+static int counter_init(PyObject* self, PyObject* args, PyObject* kwds) {
+    (void)kwds;
+    long start = 0;
+    if (!PyArg_ParseTuple(args, "|l", &start)) return -1;
+    ((CounterObj*)self)->count = start;
+    return 0;
+}
+
+static PyObject* counter_inc(PyObject* self, PyObject* args) {
+    long delta = 1;
+    if (!PyArg_ParseTuple(args, "|l", &delta)) return NULL;
+    ((CounterObj*)self)->count += delta;
+    return PyLong_FromLong(((CounterObj*)self)->count);
+}
+
+static PyObject* counter_get(PyObject* self, PyObject* ignored) {
+    (void)ignored;
+    return PyLong_FromLong(((CounterObj*)self)->count);
+}
+
+static PyMethodDef CounterMethods[] = {
+    {"inc", counter_inc, METH_VARARGS, "Increment counter"},
+    {"get", counter_get, METH_NOARGS, "Get counter value"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyTypeObject CounterType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_typedemo.Counter",
+    .tp_basicsize = sizeof(CounterObj),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "Custom C type registered via PyType_Ready",
+    .tp_methods = CounterMethods,
+    .tp_init = counter_init,
+    .tp_new = PyType_GenericNew,
+};
+
+static PyObject* fn_datetime_capi_check(PyObject* self, PyObject* ignored) {
+    (void)self;
+    (void)ignored;
+    PyDateTime_CAPI* api = (PyDateTime_CAPI*)PyCapsule_Import("datetime.datetime_CAPI", 0);
+    if (!api) return NULL;
+    int ok = (api->DateType != NULL && api->DateTimeType != NULL &&
+              api->TimeType != NULL && api->DeltaType != NULL &&
+              api->TZInfoType != NULL && api->TimeZone_UTC != NULL &&
+              api->Date_FromDate != NULL && api->Delta_FromDelta != NULL);
+    if (!ok) {
+        PyErr_SetString(PyExc_RuntimeError, "datetime_CAPI missing fields");
+        return NULL;
+    }
+    PyObject* d = api->Date_FromDate(2026, 7, 4, api->DateType);
+    PyObject* td = api->Delta_FromDelta(2, 30, 0, 1, api->DeltaType);
+    if (!d || !td) return NULL;
+    return Py_BuildValue("(OO)", d, td);
+}
+
+static PyObject* fn_type_ready_flags(PyObject* self, PyObject* ignored) {
+    (void)self;
+    (void)ignored;
+    int ok = ((CounterType.tp_flags & Py_TPFLAGS_READY) != 0 &&
+              CounterType.tp_base != NULL &&
+              CounterType.tp_dict != NULL &&
+              CounterType.tp_mro != NULL &&
+              CounterType.tp_alloc != NULL &&
+              CounterType.tp_free != NULL);
+    return PyLong_FromLong(ok);
+}
+
+static PyMethodDef TypeDemoMethods[] = {
+    {"datetime_capi_check", fn_datetime_capi_check, METH_NOARGS, "Import datetime.datetime_CAPI"},
+    {"type_ready_flags", fn_type_ready_flags, METH_NOARGS, "Verify PyType_Ready populated slots"},
+    {NULL, NULL, 0, NULL}
+};
+
+static PyModuleDef typedemomodule = {
+    PyModuleDef_HEAD_INIT,
+    "_typedemo",
+    "PyType_Ready and datetime_CAPI test extension",
+    -1,
+    TypeDemoMethods,
+    NULL, NULL, NULL, NULL
+};
+
+PyMODINIT_FUNC PyInit__typedemo(void) {
+    if (PyType_Ready(&CounterType) < 0) return NULL;
+    PyObject* m = PyModule_Create(&typedemomodule);
+    if (!m) return NULL;
+    if (PyModule_AddType(m, &CounterType) < 0) return NULL;
+    return m;
+}
+C
+
+/usr/bin/gcc -shared -fPIC -O2 -I"$ROOT/include" /tmp/_typedemo.c \
+    -o /tmp/_typedemo.cpython-314-x86_64-linux-gnu.so
+
 echo "=== 2. Verify ABI parity: same .so runs identically on PySafeVM and CPython 3.14 ==="
 PYTHONPATH=/tmp python3 "$ROOT/tests/test_cpyext.py" > /tmp/cpyext_cp.txt
 PYTHONPATH=/tmp "$REL" "$ROOT/tests/test_cpyext.py" > /tmp/cpyext_ps.txt

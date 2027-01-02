@@ -1415,7 +1415,7 @@ Value VM::op_get_attr(Value obj, const std::string& name) {
             if (heap_.is<PropertyObj>(member)) {
                 return call_value_sync(heap_.get<PropertyObj>(member).fget, {obj});
             }
-            if (heap_.is<FunctionObj>(member)) return heap_.alloc<BoundMethodObj>(BoundMethodObj{obj, member});
+            if (heap_.is<FunctionObj>(member) || heap_.is<BuiltinObj>(member)) return heap_.alloc<BoundMethodObj>(BoundMethodObj{obj, member});
             return member;
         }
         throw PyError("AttributeError", "'" + heap_.type_name(obj) + "' object has no attribute '" + name + "'");

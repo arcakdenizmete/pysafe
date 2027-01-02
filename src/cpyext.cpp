@@ -25,45 +25,68 @@ thread_local pysafe::VM* g_active_vm = nullptr;
 thread_local std::string g_err_type;
 thread_local std::string g_err_msg;
 
+// Helper to initialize immortal built-in CpyTypeObject with exact CPython 3.14 layout
+constexpr CpyTypeObject make_builtin_type(const char* name, int64_t basicsize, CpyTypeObject* meta) {
+    CpyTypeObject t{};
+    t.ob_refcnt = 1000000;
+    t.ob_type = meta;
+    t.ob_size = 0;
+    t.tp_name = name;
+    t.tp_basicsize = basicsize;
+    t.tp_itemsize = 0;
+    t.tp_flags = CPY_TPFLAGS_READY | CPY_TPFLAGS_BASETYPE;
+    return t;
+}
+
 // Immortal built-in type objects
-CpyTypeObject g_type_type   = {1000000, &g_type_type, 0, "type", sizeof(CpyTypeObject), 0, {}};
-CpyTypeObject g_none_type   = {1000000, &g_type_type, 0, "NoneType", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_bool_type   = {1000000, &g_type_type, 0, "bool", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_long_type   = {1000000, &g_type_type, 0, "int", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_float_type  = {1000000, &g_type_type, 0, "float", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_str_type    = {1000000, &g_type_type, 0, "str", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_bytes_type  = {1000000, &g_type_type, 0, "bytes", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_list_type   = {1000000, &g_type_type, 0, "list", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_tuple_type  = {1000000, &g_type_type, 0, "tuple", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_dict_type   = {1000000, &g_type_type, 0, "dict", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_mod_type    = {1000000, &g_type_type, 0, "module", sizeof(CpyObject), 0, {}};
-CpyTypeObject g_obj_type    = {1000000, &g_type_type, 0, "object", sizeof(CpyObject), 0, {}};
+CpyTypeObject g_type_type   = make_builtin_type("type", sizeof(CpyTypeObject), &g_type_type);
+CpyTypeObject g_none_type   = make_builtin_type("NoneType", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_bool_type   = make_builtin_type("bool", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_long_type   = make_builtin_type("int", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_float_type  = make_builtin_type("float", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_str_type    = make_builtin_type("str", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_bytes_type  = make_builtin_type("bytes", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_list_type   = make_builtin_type("list", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_tuple_type  = make_builtin_type("tuple", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_dict_type   = make_builtin_type("dict", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_mod_type    = make_builtin_type("module", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_obj_type    = make_builtin_type("object", sizeof(CpyObject), &g_type_type);
+
+// Immortal datetime C-API type objects
+CpyTypeObject g_date_type     = make_builtin_type("datetime.date", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_datetime_type = make_builtin_type("datetime.datetime", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_time_type     = make_builtin_type("datetime.time", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_delta_type    = make_builtin_type("datetime.timedelta", sizeof(CpyObject), &g_type_type);
+CpyTypeObject g_tzinfo_type   = make_builtin_type("datetime.tzinfo", sizeof(CpyObject), &g_type_type);
 
 // Exception singleton objects
-CpyTypeObject g_exc_Exception        = {1000000, &g_type_type, 0, "Exception", 0, 0, {}};
-CpyTypeObject g_exc_ValueError       = {1000000, &g_type_type, 0, "ValueError", 0, 0, {}};
-CpyTypeObject g_exc_TypeError        = {1000000, &g_type_type, 0, "TypeError", 0, 0, {}};
-CpyTypeObject g_exc_RuntimeError     = {1000000, &g_type_type, 0, "RuntimeError", 0, 0, {}};
-CpyTypeObject g_exc_ZeroDivisionError= {1000000, &g_type_type, 0, "ZeroDivisionError", 0, 0, {}};
-CpyTypeObject g_exc_KeyError         = {1000000, &g_type_type, 0, "KeyError", 0, 0, {}};
-CpyTypeObject g_exc_IndexError       = {1000000, &g_type_type, 0, "IndexError", 0, 0, {}};
-CpyTypeObject g_exc_AttributeError   = {1000000, &g_type_type, 0, "AttributeError", 0, 0, {}};
-CpyTypeObject g_exc_OverflowError    = {1000000, &g_type_type, 0, "OverflowError", 0, 0, {}};
-CpyTypeObject g_exc_MemoryError      = {1000000, &g_type_type, 0, "MemoryError", 0, 0, {}};
-CpyTypeObject g_exc_OSError          = {1000000, &g_type_type, 0, "OSError", 0, 0, {}};
-CpyTypeObject g_exc_StopIteration    = {1000000, &g_type_type, 0, "StopIteration", 0, 0, {}};
-CpyTypeObject g_exc_SystemError      = {1000000, &g_type_type, 0, "SystemError", 0, 0, {}};
-CpyTypeObject g_exc_NotImplementedError = {1000000, &g_type_type, 0, "NotImplementedError", 0, 0, {}};
-CpyTypeObject g_exc_ImportError      = {1000000, &g_type_type, 0, "ImportError", 0, 0, {}};
-CpyTypeObject g_exc_AssertionError   = {1000000, &g_type_type, 0, "AssertionError", 0, 0, {}};
-CpyTypeObject g_exc_LookupError      = {1000000, &g_type_type, 0, "LookupError", 0, 0, {}};
-CpyTypeObject g_exc_ArithmeticError  = {1000000, &g_type_type, 0, "ArithmeticError", 0, 0, {}};
-CpyTypeObject g_exc_BufferError      = {1000000, &g_type_type, 0, "BufferError", 0, 0, {}};
-CpyTypeObject g_exc_Warning          = {1000000, &g_type_type, 0, "Warning", 0, 0, {}};
-CpyTypeObject g_exc_DeprecationWarning = {1000000, &g_type_type, 0, "DeprecationWarning", 0, 0, {}};
-CpyTypeObject g_exc_UserWarning      = {1000000, &g_type_type, 0, "UserWarning", 0, 0, {}};
+CpyTypeObject g_exc_Exception        = make_builtin_type("Exception", 0, &g_type_type);
+CpyTypeObject g_exc_ValueError       = make_builtin_type("ValueError", 0, &g_type_type);
+CpyTypeObject g_exc_TypeError        = make_builtin_type("TypeError", 0, &g_type_type);
+CpyTypeObject g_exc_RuntimeError     = make_builtin_type("RuntimeError", 0, &g_type_type);
+CpyTypeObject g_exc_ZeroDivisionError= make_builtin_type("ZeroDivisionError", 0, &g_type_type);
+CpyTypeObject g_exc_KeyError         = make_builtin_type("KeyError", 0, &g_type_type);
+CpyTypeObject g_exc_IndexError       = make_builtin_type("IndexError", 0, &g_type_type);
+CpyTypeObject g_exc_AttributeError   = make_builtin_type("AttributeError", 0, &g_type_type);
+CpyTypeObject g_exc_OverflowError    = make_builtin_type("OverflowError", 0, &g_type_type);
+CpyTypeObject g_exc_MemoryError      = make_builtin_type("MemoryError", 0, &g_type_type);
+CpyTypeObject g_exc_OSError          = make_builtin_type("OSError", 0, &g_type_type);
+CpyTypeObject g_exc_StopIteration    = make_builtin_type("StopIteration", 0, &g_type_type);
+CpyTypeObject g_exc_SystemError      = make_builtin_type("SystemError", 0, &g_type_type);
+CpyTypeObject g_exc_NotImplementedError = make_builtin_type("NotImplementedError", 0, &g_type_type);
+CpyTypeObject g_exc_ImportError      = make_builtin_type("ImportError", 0, &g_type_type);
+CpyTypeObject g_exc_AssertionError   = make_builtin_type("AssertionError", 0, &g_type_type);
+CpyTypeObject g_exc_LookupError      = make_builtin_type("LookupError", 0, &g_type_type);
+CpyTypeObject g_exc_ArithmeticError  = make_builtin_type("ArithmeticError", 0, &g_type_type);
+CpyTypeObject g_exc_BufferError      = make_builtin_type("BufferError", 0, &g_type_type);
+CpyTypeObject g_exc_Warning          = make_builtin_type("Warning", 0, &g_type_type);
+CpyTypeObject g_exc_DeprecationWarning = make_builtin_type("DeprecationWarning", 0, &g_type_type);
+CpyTypeObject g_exc_UserWarning      = make_builtin_type("UserWarning", 0, &g_type_type);
 
 thread_local std::unordered_map<uintptr_t, CpyCapsuleData> g_capsules;
+thread_local std::unordered_map<uint64_t, CpyCapsuleData> g_capsules_by_val;
+thread_local std::unordered_map<uintptr_t, pysafe::Value> g_registered_types;
+thread_local std::unordered_map<uint64_t, CpyObject*> g_custom_instances;
 thread_local std::unordered_map<uintptr_t, CpyModuleDef*> g_multiphase_defs;
 thread_local CpyCallArena* g_arena = nullptr;
 
@@ -313,21 +336,38 @@ int PyObject_RichCompareBool(CpyObject* a, CpyObject* b, int opid) {
     return -1;
 }
 
-// Capsule API
+// Capsule API (keyed by both CpyObject* and heap Value::raw_bits() so capsules survive Value round-trips)
 CpyObject* PyCapsule_New(void* pointer, const char* name, void* destructor) {
-    (void)destructor;
-    CpyObject* obj = box_val(pysafe::Value::from_int(static_cast<int64_t>(reinterpret_cast<uintptr_t>(pointer) & 0x0000'7FFF'FFFF'FFFFULL)));
-    g_capsules[reinterpret_cast<uintptr_t>(obj)] = CpyCapsuleData{pointer, name ? name : ""};
+    CpyCapsuleData data{pointer, name ? name : "", nullptr, reinterpret_cast<void (*)(CpyObject*)>(destructor)};
+    pysafe::Value cap_val;
+    if (g_active_vm) {
+        pysafe::ModuleObj cap_obj;
+        cap_obj.name = name ? std::string("<capsule object \"") + name + "\">" : "<capsule object>";
+        cap_val = g_active_vm->heap().alloc<pysafe::ModuleObj>(std::move(cap_obj));
+    } else {
+        cap_val = pysafe::Value::from_int(static_cast<int64_t>(reinterpret_cast<uintptr_t>(pointer) & 0x0000'7FFF'FFFF'FFFFULL));
+    }
+    CpyObject* obj = box_persistent(cap_val);
+    g_capsules[reinterpret_cast<uintptr_t>(obj)] = data;
+    g_capsules_by_val[cap_val.raw_bits()] = data;
     return obj;
 }
 void* PyCapsule_GetPointer(CpyObject* cap, const char* name) {
+    if (!cap) { PyErr_SetString(PyExc_ValueError, "invalid capsule"); return nullptr; }
+    const CpyCapsuleData* found = nullptr;
     auto it = g_capsules.find(reinterpret_cast<uintptr_t>(cap));
-    if (it == g_capsules.end()) { PyErr_SetString(PyExc_ValueError, "invalid capsule"); return nullptr; }
-    if (name && !it->second.name.empty() && it->second.name != name) {
+    if (it != g_capsules.end()) {
+        found = &it->second;
+    } else {
+        auto vit = g_capsules_by_val.find(cap->vm_val.raw_bits());
+        if (vit != g_capsules_by_val.end()) found = &vit->second;
+    }
+    if (!found) { PyErr_SetString(PyExc_ValueError, "invalid capsule"); return nullptr; }
+    if (name && !found->name.empty() && found->name != name) {
         PyErr_SetString(PyExc_ValueError, "capsule name mismatch");
         return nullptr;
     }
-    return it->second.pointer;
+    return found->pointer;
 }
 
 // Import & Sys API
@@ -537,7 +577,183 @@ CpyObject* PyObject_Str(CpyObject* o) {
 CpyObject* PyObject_Repr(CpyObject* o) {
     return box_val(g_active_vm->heap().make_string(g_active_vm->to_string_dunder(o->vm_val, true)));
 }
-int PyType_Ready(CpyTypeObject* t) { (void)t; return 0; }
+CpyObject* PyType_GenericAlloc(CpyTypeObject* tp, int64_t nitems);
+CpyObject* PyType_GenericNew(CpyTypeObject* tp, CpyObject* args, CpyObject* kwds);
+
+int PyType_Ready(CpyTypeObject* t) {
+    if (!t) return -1;
+    if (t->tp_flags & CPY_TPFLAGS_READY) return 0;
+    if (t->tp_flags & CPY_TPFLAGS_READYING) return 0;
+    t->tp_flags |= CPY_TPFLAGS_READYING;
+
+    if (!t->ob_type) t->ob_type = &g_type_type;
+    if (!t->tp_base && t != &g_obj_type) t->tp_base = &g_obj_type;
+    if (t->tp_base && !(t->tp_base->tp_flags & CPY_TPFLAGS_READY)) {
+        PyType_Ready(t->tp_base);
+    }
+    if (t->tp_basicsize == 0 && t->tp_base) t->tp_basicsize = t->tp_base->tp_basicsize;
+    if (!t->tp_alloc) t->tp_alloc = (t->tp_base && t->tp_base->tp_alloc) ? t->tp_base->tp_alloc : PyType_GenericAlloc;
+    if (!t->tp_free) t->tp_free = (t->tp_base && t->tp_base->tp_free) ? t->tp_base->tp_free : PyObject_Free;
+    if (!t->tp_new) t->tp_new = (t->tp_base && t->tp_base->tp_new) ? t->tp_base->tp_new : PyType_GenericNew;
+    if (!t->tp_dealloc && t->tp_base) t->tp_dealloc = t->tp_base->tp_dealloc;
+
+    if (g_active_vm) {
+        auto& vm = *g_active_vm;
+        if (!t->tp_dict) {
+            t->tp_dict = box_persistent(vm.heap().alloc<pysafe::DictObj>());
+        }
+        if (!t->tp_bases) {
+            std::vector<pysafe::Value> bs;
+            if (t->tp_base) {
+                auto bit = g_registered_types.find(reinterpret_cast<uintptr_t>(t->tp_base));
+                if (bit != g_registered_types.end()) bs.push_back(bit->second);
+            }
+            t->tp_bases = box_persistent(vm.heap().alloc<pysafe::TupleObj>(pysafe::TupleObj{std::move(bs)}));
+        }
+
+        // Build corresponding PySafeVM ClassObj wired to the C type's slots
+        std::string full_name = t->tp_name ? t->tp_name : "CExtType";
+        auto dot = full_name.rfind('.');
+        std::string short_name = (dot == std::string::npos) ? full_name : full_name.substr(dot + 1);
+        pysafe::ClassObj cls;
+        cls.name = short_name;
+        if (t->tp_doc) cls.class_attrs["__doc__"] = vm.heap().make_string(t->tp_doc);
+
+        // Wire __init__ to allocate C instance via tp_new and initialize via tp_init
+        cls.methods["__init__"] = vm.heap().alloc<pysafe::BuiltinObj>(pysafe::BuiltinObj{
+            short_name + ".__init__",
+            [t](pysafe::VM& vm2, const std::vector<pysafe::Value>& args) -> pysafe::Value {
+                if (args.empty()) return pysafe::Value::none();
+                pysafe::Value self_val = args[0];
+                pysafe::VM* prev_vm = g_active_vm;
+                CpyCallArena* prev_arena = g_arena;
+                CpyCallArena arena;
+                g_active_vm = &vm2;
+                g_arena = &arena;
+                g_err_type.clear(); g_err_msg.clear();
+
+                std::vector<pysafe::Value> rest(args.begin() + 1, args.end());
+                CpyObject* args_tup = box_val(vm2.heap().alloc<pysafe::TupleObj>(pysafe::TupleObj{rest}));
+                CpyObject* raw = t->tp_new ? t->tp_new(t, args_tup, nullptr) : PyType_GenericAlloc(t, 0);
+                if (raw && t->tp_init) {
+                    if (t->tp_init(raw, args_tup, nullptr) < 0 && g_err_type.empty()) {
+                        g_err_type = "RuntimeError";
+                        g_err_msg = std::string(t->tp_name ? t->tp_name : "CExtType") + ".__init__ failed";
+                    }
+                }
+                std::string et = g_err_type, em = g_err_msg;
+                g_err_type.clear(); g_err_msg.clear();
+                g_active_vm = prev_vm;
+                g_arena = prev_arena;
+                if (!raw || !et.empty()) {
+                    if (raw && t->tp_free) t->tp_free(raw);
+                    throw pysafe::PyError(et.empty() ? "RuntimeError" : et, em.empty() ? "C type construction failed" : em);
+                }
+                g_custom_instances[self_val.raw_bits()] = raw;
+                static std::vector<std::pair<void*, void(*)(void*)>> s_custom_owned;
+                struct CustomCleanup {
+                    ~CustomCleanup() {
+                        for (auto& [ptr, fn] : s_custom_owned) {
+                            if (ptr && fn) fn(ptr);
+                        }
+                        s_custom_owned.clear();
+                    }
+                };
+                static CustomCleanup s_cleanup;
+                (void)s_cleanup;
+                s_custom_owned.emplace_back(raw, t->tp_free ? t->tp_free : PyObject_Free);
+                return pysafe::Value::none();
+            }, nullptr
+        });
+
+        if (t->tp_repr) {
+            cls.methods["__repr__"] = vm.heap().alloc<pysafe::BuiltinObj>(pysafe::BuiltinObj{
+                short_name + ".__repr__",
+                [t](pysafe::VM& vm2, const std::vector<pysafe::Value>& args) -> pysafe::Value {
+                    auto it = g_custom_instances.find(args.at(0).raw_bits());
+                    if (it == g_custom_instances.end()) return vm2.heap().make_string("<" + std::string(t->tp_name ? t->tp_name : "CExtType") + ">");
+                    pysafe::VM* prev_vm = g_active_vm;
+                    CpyCallArena* prev_arena = g_arena;
+                    CpyCallArena arena;
+                    g_active_vm = &vm2; g_arena = &arena;
+                    CpyObject* r = t->tp_repr(it->second);
+                    pysafe::Value rv = r ? r->vm_val : vm2.heap().make_string("");
+                    g_active_vm = prev_vm; g_arena = prev_arena;
+                    return rv;
+                }, nullptr
+            });
+        }
+        if (t->tp_str) {
+            cls.methods["__str__"] = vm.heap().alloc<pysafe::BuiltinObj>(pysafe::BuiltinObj{
+                short_name + ".__str__",
+                [t](pysafe::VM& vm2, const std::vector<pysafe::Value>& args) -> pysafe::Value {
+                    auto it = g_custom_instances.find(args.at(0).raw_bits());
+                    if (it == g_custom_instances.end()) return vm2.heap().make_string("<" + std::string(t->tp_name ? t->tp_name : "CExtType") + ">");
+                    pysafe::VM* prev_vm = g_active_vm;
+                    CpyCallArena* prev_arena = g_arena;
+                    CpyCallArena arena;
+                    g_active_vm = &vm2; g_arena = &arena;
+                    CpyObject* r = t->tp_str(it->second);
+                    pysafe::Value rv = r ? r->vm_val : vm2.heap().make_string("");
+                    g_active_vm = prev_vm; g_arena = prev_arena;
+                    return rv;
+                }, nullptr
+            });
+        }
+        if (t->tp_methods) {
+            for (CpyMethodDef* md = t->tp_methods; md->ml_name != nullptr; ++md) {
+                std::string mname = md->ml_name;
+                CpyCFunction fn_ptr = md->ml_meth;
+                int flags = md->ml_flags;
+                cls.methods[mname] = vm.heap().alloc<pysafe::BuiltinObj>(pysafe::BuiltinObj{
+                    short_name + "." + mname,
+                    [fn_ptr, flags, mname](pysafe::VM& vm2, const std::vector<pysafe::Value>& args) -> pysafe::Value {
+                        if (args.empty()) throw pysafe::PyError("TypeError", mname + "() missing self");
+                        auto it = g_custom_instances.find(args[0].raw_bits());
+                        CpyObject* self_cpy = (it != g_custom_instances.end()) ? it->second : box_val(args[0]);
+                        pysafe::VM* prev_vm = g_active_vm;
+                        CpyCallArena* prev_arena = g_arena;
+                        CpyCallArena arena;
+                        g_active_vm = &vm2; g_arena = &arena;
+                        g_err_type.clear(); g_err_msg.clear();
+                        CpyObject* res = nullptr;
+                        if (flags & CPY_METH_NOARGS) {
+                            res = fn_ptr(self_cpy, nullptr);
+                        } else if (flags & CPY_METH_O) {
+                            if (args.size() < 2) { g_active_vm = prev_vm; g_arena = prev_arena; throw pysafe::PyError("TypeError", mname + "() takes exactly one argument"); }
+                            res = fn_ptr(self_cpy, box_val(args[1]));
+                        } else {
+                            std::vector<pysafe::Value> rest(args.begin() + 1, args.end());
+                            CpyObject* tup = box_val(vm2.heap().alloc<pysafe::TupleObj>(pysafe::TupleObj{rest}));
+                            res = fn_ptr(self_cpy, tup);
+                        }
+                        std::string et = g_err_type, em = g_err_msg;
+                        g_err_type.clear(); g_err_msg.clear();
+                        pysafe::Value out = res ? res->vm_val : pysafe::Value::none();
+                        g_active_vm = prev_vm; g_arena = prev_arena;
+                        if (!res || !et.empty()) throw pysafe::PyError(et.empty() ? "RuntimeError" : et, em);
+                        return out;
+                    }, nullptr
+                });
+            }
+        }
+
+        pysafe::Value cls_val = vm.heap().alloc<pysafe::ClassObj>(std::move(cls));
+        g_registered_types[reinterpret_cast<uintptr_t>(t)] = cls_val;
+        if (!t->tp_mro) {
+            std::vector<pysafe::Value> mro{cls_val};
+            for (CpyTypeObject* b = t->tp_base; b != nullptr; b = b->tp_base) {
+                auto bit = g_registered_types.find(reinterpret_cast<uintptr_t>(b));
+                if (bit != g_registered_types.end()) mro.push_back(bit->second);
+            }
+            t->tp_mro = box_persistent(vm.heap().alloc<pysafe::TupleObj>(pysafe::TupleObj{std::move(mro)}));
+        }
+    }
+
+    t->tp_flags &= ~CPY_TPFLAGS_READYING;
+    t->tp_flags |= CPY_TPFLAGS_READY;
+    return 0;
+}
 
 // PyArg_ParseTuple — supports i, l, L, d, f, s, y, O, p, |, :
 int PyArg_ParseTuple(CpyObject* args_obj, const char* fmt, ...) {
@@ -717,7 +933,22 @@ CpyObject* PyModule_Create2(CpyModuleDef* def, int module_api_version) {
 }
 
 int PyModule_AddObject(CpyObject* mod, const char* name, CpyObject* val) {
-    if (!mod || !name || !val) return -1;
+    if (!mod || !name || !val || !g_active_vm) return -1;
+    // Check if `val` is a CpyTypeObject* (static or heap type) rather than a boxed CpyObject
+    auto tit = g_registered_types.find(reinterpret_cast<uintptr_t>(val));
+    if (tit != g_registered_types.end()) {
+        g_active_vm->heap().get<pysafe::ModuleObj>(mod->vm_val).attrs[name] = tit->second;
+        return 0;
+    }
+    if (val->ob_type == &g_type_type) {
+        auto* tp = reinterpret_cast<CpyTypeObject*>(val);
+        PyType_Ready(tp);
+        auto tit2 = g_registered_types.find(reinterpret_cast<uintptr_t>(tp));
+        if (tit2 != g_registered_types.end()) {
+            g_active_vm->heap().get<pysafe::ModuleObj>(mod->vm_val).attrs[name] = tit2->second;
+            return 0;
+        }
+    }
     g_active_vm->heap().get<pysafe::ModuleObj>(mod->vm_val).attrs[name] = val->vm_val;
     return 0;
 }
@@ -839,7 +1070,8 @@ std::vector<std::shared_ptr<void>>& kept_ext_handles() {
 namespace pysafe {
 
 bool cpyext_try_load_module(VM& vm, const std::string& so_path,
-                            const std::string& module_name, Value& out_module) {
+                            const std::string& module_name, Value& out_module,
+                            const std::string& full_name) {
     pysafe::cpyext_detail::force_link_full_capi();
     pysafe::cpyext_detail::force_link_complete_capi();
     void* raw = dlopen(so_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
@@ -895,6 +1127,9 @@ bool cpyext_try_load_module(VM& vm, const std::string& so_path,
                 created = box_persistent(mv);
             }
             if (def->m_slots && created) {
+                std::string reg_name = full_name.empty() ? module_name : full_name;
+                vm.modules()[reg_name] = created->vm_val;
+                if (reg_name != module_name) vm.modules()[module_name] = created->vm_val;
                 for (CpyModuleDefSlot* s = def->m_slots; s->slot != 0; ++s) {
                     if (s->slot == CPY_MOD_EXEC && s->value) {
                         using ExecFn = int (*)(CpyObject*);
@@ -925,6 +1160,116 @@ bool cpyext_try_load_module(VM& vm, const std::string& so_path,
     }
     out_module = res;
     return true;
+}
+
+namespace {
+
+CpyObject* dt_call_cls(const char* cls_name, const std::vector<Value>& args) {
+    if (!g_active_vm) return nullptr;
+    try {
+        Value dt_mod = g_active_vm->import_module("datetime", 0, "");
+        Value cls = g_active_vm->op_get_attr(dt_mod, cls_name);
+        Value obj = g_active_vm->call_value_sync(cls, args);
+        return box_val(obj);
+    } catch (const PyError& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+        return nullptr;
+    }
+}
+
+CpyObject* dt_date_from_date(int y, int m, int d, CpyTypeObject*) {
+    return dt_call_cls("date", {Value::from_int(y), Value::from_int(m), Value::from_int(d)});
+}
+CpyObject* dt_datetime_from_date_and_time(int y, int m, int d, int h, int mi, int s, int us, CpyObject* tz, CpyTypeObject*) {
+    Value tzv = tz ? tz->vm_val : Value::none();
+    return dt_call_cls("datetime", {Value::from_int(y), Value::from_int(m), Value::from_int(d),
+                                    Value::from_int(h), Value::from_int(mi), Value::from_int(s), Value::from_int(us), tzv});
+}
+CpyObject* dt_time_from_time(int h, int mi, int s, int us, CpyObject* tz, CpyTypeObject*) {
+    Value tzv = tz ? tz->vm_val : Value::none();
+    return dt_call_cls("time", {Value::from_int(h), Value::from_int(mi), Value::from_int(s), Value::from_int(us), tzv});
+}
+CpyObject* dt_delta_from_delta(int days, int secs, int usecs, int, CpyTypeObject*) {
+    return dt_call_cls("timedelta", {Value::from_int(days), Value::from_int(secs), Value::from_int(usecs)});
+}
+CpyObject* dt_timezone_from_timezone(CpyObject* offset, CpyObject* name) {
+    std::vector<Value> args{offset ? offset->vm_val : Value::none()};
+    if (name) args.push_back(name->vm_val);
+    return dt_call_cls("timezone", args);
+}
+CpyObject* dt_datetime_from_timestamp(CpyObject*, CpyObject* args, CpyObject*) {
+    if (!g_active_vm || !args) return nullptr;
+    try {
+        Value dt_mod = g_active_vm->import_module("datetime", 0, "");
+        Value cls = g_active_vm->op_get_attr(dt_mod, "datetime");
+        Value fn = g_active_vm->op_get_attr(cls, "fromtimestamp");
+        std::vector<Value> a = g_active_vm->heap().is<TupleObj>(args->vm_val)
+                                   ? g_active_vm->heap().get<TupleObj>(args->vm_val).items
+                                   : std::vector<Value>{args->vm_val};
+        return box_val(g_active_vm->call_value_sync(fn, a));
+    } catch (const PyError& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+        return nullptr;
+    }
+}
+CpyObject* dt_date_from_timestamp(CpyObject*, CpyObject* args) {
+    if (!g_active_vm || !args) return nullptr;
+    try {
+        Value dt_mod = g_active_vm->import_module("datetime", 0, "");
+        Value cls = g_active_vm->op_get_attr(dt_mod, "date");
+        Value fn = g_active_vm->op_get_attr(cls, "fromtimestamp");
+        std::vector<Value> a = g_active_vm->heap().is<TupleObj>(args->vm_val)
+                                   ? g_active_vm->heap().get<TupleObj>(args->vm_val).items
+                                   : std::vector<Value>{args->vm_val};
+        return box_val(g_active_vm->call_value_sync(fn, a));
+    } catch (const PyError& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+        return nullptr;
+    }
+}
+CpyObject* dt_datetime_from_date_and_time_and_fold(int y, int m, int d, int h, int mi, int s, int us, CpyObject* tz, int, CpyTypeObject* cls) {
+    return dt_datetime_from_date_and_time(y, m, d, h, mi, s, us, tz, cls);
+}
+CpyObject* dt_time_from_time_and_fold(int h, int mi, int s, int us, CpyObject* tz, int, CpyTypeObject* cls) {
+    return dt_time_from_time(h, mi, s, us, tz, cls);
+}
+
+CpyDateTime_CAPI g_datetime_capi = {
+    &g_date_type,
+    &g_datetime_type,
+    &g_time_type,
+    &g_delta_type,
+    &g_tzinfo_type,
+    &_Py_NoneStruct, // TimeZone_UTC populated lazily when datetime module loads
+    dt_date_from_date,
+    dt_datetime_from_date_and_time,
+    dt_time_from_time,
+    dt_delta_from_delta,
+    dt_timezone_from_timezone,
+    dt_datetime_from_timestamp,
+    dt_date_from_timestamp,
+    dt_datetime_from_date_and_time_and_fold,
+    dt_time_from_time_and_fold,
+};
+
+} // namespace
+
+Value cpyext_make_datetime_capi_capsule(VM& vm) {
+    VM* prev_vm = g_active_vm;
+    g_active_vm = &vm;
+    // Wire TimeZone_UTC from datetime.timezone.utc if available
+    auto it = vm.modules().find("datetime");
+    if (it != vm.modules().end() && vm.heap().is<ModuleObj>(it->second)) {
+        const auto& attrs = vm.heap().get<ModuleObj>(it->second).attrs;
+        auto utc_it = attrs.find("UTC");
+        if (utc_it != attrs.end()) {
+            g_datetime_capi.TimeZone_UTC = box_persistent(utc_it->second);
+        }
+    }
+    CpyObject* cap = PyCapsule_New(&g_datetime_capi, "datetime.datetime_CAPI", nullptr);
+    Value v = cap ? cap->vm_val : Value::none();
+    g_active_vm = prev_vm;
+    return v;
 }
 
 } // namespace pysafe

@@ -22,15 +22,103 @@ struct CpyObject {
     std::string cached_utf8; // keeps PyUnicode_AsUTF8 pointer valid while object lives
 };
 
+constexpr unsigned long CPY_TPFLAGS_HEAPTYPE = (1UL << 9);
+constexpr unsigned long CPY_TPFLAGS_BASETYPE = (1UL << 10);
+constexpr unsigned long CPY_TPFLAGS_READY    = (1UL << 12);
+constexpr unsigned long CPY_TPFLAGS_READYING = (1UL << 13);
+constexpr unsigned long CPY_TPFLAGS_DEFAULT  = 0UL;
+
+// Exact CPython 3.14 x86-64 PyTypeObject layout (416 bytes, zero Python.h)
+struct CpyMethodDef;
+
 struct CpyTypeObject {
-    int64_t ob_refcnt;
-    CpyTypeObject* ob_type;
-    int64_t ob_size;
-    const char* tp_name;
-    int64_t tp_basicsize;
-    int64_t tp_itemsize;
-    void* padding[48];
+    int64_t ob_refcnt = 0;
+    CpyTypeObject* ob_type = nullptr;
+    int64_t ob_size = 0;
+    const char* tp_name = nullptr;
+    int64_t tp_basicsize = 0;
+    int64_t tp_itemsize = 0;
+    void (*tp_dealloc)(CpyObject*) = nullptr;
+    int64_t tp_vectorcall_offset = 0;
+    void* tp_getattr = nullptr;
+    void* tp_setattr = nullptr;
+    void* tp_as_async = nullptr;
+    CpyObject* (*tp_repr)(CpyObject*) = nullptr;
+    void* tp_as_number = nullptr;
+    void* tp_as_sequence = nullptr;
+    void* tp_as_mapping = nullptr;
+    int64_t (*tp_hash)(CpyObject*) = nullptr;
+    CpyObject* (*tp_call)(CpyObject*, CpyObject*, CpyObject*) = nullptr;
+    CpyObject* (*tp_str)(CpyObject*) = nullptr;
+    CpyObject* (*tp_getattro)(CpyObject*, CpyObject*) = nullptr;
+    int (*tp_setattro)(CpyObject*, CpyObject*, CpyObject*) = nullptr;
+    void* tp_as_buffer = nullptr;
+    unsigned long tp_flags = 0;
+    const char* tp_doc = nullptr;
+    void* tp_traverse = nullptr;
+    void* tp_clear = nullptr;
+    CpyObject* (*tp_richcompare)(CpyObject*, CpyObject*, int) = nullptr;
+    int64_t tp_weaklistoffset = 0;
+    CpyObject* (*tp_iter)(CpyObject*) = nullptr;
+    CpyObject* (*tp_iternext)(CpyObject*) = nullptr;
+    CpyMethodDef* tp_methods = nullptr;
+    void* tp_members = nullptr;
+    void* tp_getset = nullptr;
+    CpyTypeObject* tp_base = nullptr;
+    CpyObject* tp_dict = nullptr;
+    void* tp_descr_get = nullptr;
+    void* tp_descr_set = nullptr;
+    int64_t tp_dictoffset = 0;
+    int (*tp_init)(CpyObject*, CpyObject*, CpyObject*) = nullptr;
+    CpyObject* (*tp_alloc)(CpyTypeObject*, int64_t) = nullptr;
+    CpyObject* (*tp_new)(CpyTypeObject*, CpyObject*, CpyObject*) = nullptr;
+    void (*tp_free)(void*) = nullptr;
+    void* tp_is_gc = nullptr;
+    CpyObject* tp_bases = nullptr;
+    CpyObject* tp_mro = nullptr;
+    CpyObject* tp_cache = nullptr;
+    void* tp_subclasses = nullptr;
+    CpyObject* tp_weaklist = nullptr;
+    void (*tp_del)(CpyObject*) = nullptr;
+    unsigned int tp_version_tag = 0;
+    void (*tp_finalize)(CpyObject*) = nullptr;
+    void* tp_vectorcall = nullptr;
+    unsigned char tp_watched = 0;
+    uint16_t tp_versions_used = 0;
 };
+
+static_assert(offsetof(CpyTypeObject, tp_name) == 24);
+static_assert(offsetof(CpyTypeObject, tp_flags) == 168);
+static_assert(offsetof(CpyTypeObject, tp_methods) == 232);
+static_assert(offsetof(CpyTypeObject, tp_base) == 256);
+static_assert(offsetof(CpyTypeObject, tp_dict) == 264);
+static_assert(offsetof(CpyTypeObject, tp_init) == 296);
+static_assert(offsetof(CpyTypeObject, tp_alloc) == 304);
+static_assert(offsetof(CpyTypeObject, tp_new) == 312);
+static_assert(offsetof(CpyTypeObject, tp_free) == 320);
+static_assert(offsetof(CpyTypeObject, tp_bases) == 336);
+static_assert(offsetof(CpyTypeObject, tp_mro) == 344);
+static_assert(sizeof(CpyTypeObject) == 416);
+
+// Exact CPython 3.14 PyDateTime_CAPI layout (15 pointers, zero Python.h)
+struct CpyDateTime_CAPI {
+    CpyTypeObject* DateType;
+    CpyTypeObject* DateTimeType;
+    CpyTypeObject* TimeType;
+    CpyTypeObject* DeltaType;
+    CpyTypeObject* TZInfoType;
+    CpyObject* TimeZone_UTC;
+    CpyObject* (*Date_FromDate)(int, int, int, CpyTypeObject*);
+    CpyObject* (*DateTime_FromDateAndTime)(int, int, int, int, int, int, int, CpyObject*, CpyTypeObject*);
+    CpyObject* (*Time_FromTime)(int, int, int, int, CpyObject*, CpyTypeObject*);
+    CpyObject* (*Delta_FromDelta)(int, int, int, int, CpyTypeObject*);
+    CpyObject* (*TimeZone_FromTimeZone)(CpyObject*, CpyObject*);
+    CpyObject* (*DateTime_FromTimestamp)(CpyObject*, CpyObject*, CpyObject*);
+    CpyObject* (*Date_FromTimestamp)(CpyObject*, CpyObject*);
+    CpyObject* (*DateTime_FromDateAndTimeAndFold)(int, int, int, int, int, int, int, CpyObject*, int, CpyTypeObject*);
+    CpyObject* (*Time_FromTimeAndFold)(int, int, int, int, CpyObject*, int, CpyTypeObject*);
+};
+static_assert(sizeof(CpyDateTime_CAPI) == 15 * sizeof(void*));
 
 // Exact CPython 3.14 Py_buffer layout (80 bytes on x86-64)
 struct CpyBuffer {
@@ -121,6 +209,9 @@ extern thread_local std::string g_err_type;
 extern thread_local std::string g_err_msg;
 extern thread_local CpyCallArena* g_arena;
 extern thread_local std::unordered_map<uintptr_t, CpyCapsuleData> g_capsules;
+extern thread_local std::unordered_map<uint64_t, CpyCapsuleData> g_capsules_by_val;
+extern thread_local std::unordered_map<uintptr_t, pysafe::Value> g_registered_types;
+extern thread_local std::unordered_map<uint64_t, CpyObject*> g_custom_instances;
 
 extern CpyTypeObject g_type_type;
 extern CpyTypeObject g_none_type;
